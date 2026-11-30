@@ -42,7 +42,7 @@ class DualKeyService : InputMethodService() {
     private val translator = TranslationEngine()
     private var ui: KeyboardUi? = null
     private val hardwarePanel by lazy {
-        HardwareCandidatePanel(this, { candidate ->
+        HardwareCandidatePanel({ candidate ->
             if (hardwareCandidates && candidate in candidateRecords) commitCandidate(candidate)
         }, ::chooseHardwareMode, {
             if (hardwareCandidates && canLoadMoreHardwareCandidates()) moreCandidates()
@@ -671,7 +671,7 @@ class DualKeyService : InputMethodService() {
             // An earlier requestHideSelf can leave the client's IME surface hidden.
             if (Build.VERSION.SDK_INT>=28) requestShowSelf(0) else showLegacy()
         }
-        val host=window?.window?.decorView ?: return
+        val imeWindow=window?.window ?: return
         val top=visibleKeyboard()?.let { view -> IntArray(2).also(view::getLocationOnScreen)[1] }
         val title=when {
             reconversion!=null -> "再変換候補"
@@ -679,7 +679,7 @@ class DualKeyService : InputMethodService() {
             hardwarePredictionOpen -> "入力中の予測"
             else -> "変換候補"
         }
-        hardwarePanel.show(host,candidateRecords,selected,title,hardwareMode.takeUnless { continuationCandidates || reconversion!=null },top,
+        hardwarePanel.show(imeWindow,candidateRecords,selected,title,hardwareMode.takeUnless { continuationCandidates || reconversion!=null },top,
             needsCandidateHost && settings.hideImeCaption,canLoadMoreHardwareCandidates())
     }
     private fun retryCandidateHost() {
@@ -713,7 +713,13 @@ class DualKeyService : InputMethodService() {
     }
     override fun onUpdateCursorAnchorInfo(info: CursorAnchorInfo) {
         super.onUpdateCursorAnchorInfo(info)
-        hardwarePanel.cursor(info); showHardwareCandidates()
+        if (!hasEditor()) return
+        val imeWindow=window?.window ?: return
+        // The Android IME host may not be attached yet when the first anchor arrives.
+        @Suppress("DEPRECATION")
+        val displayId=imeWindow.decorView.display?.displayId ?: imeWindow.windowManager.defaultDisplay.displayId
+        hardwarePanel.cursor(info,displayId)
+        showHardwareCandidates()
     }
     private fun moreCandidates(all: Boolean=false) {
         if ((!all && candidateLoading) || composer.isEmpty || sensitive || english || requestedLimit>=10000) return

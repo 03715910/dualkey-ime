@@ -60,8 +60,9 @@ class ImeVisibilityDeviceTest {
             }
         }
     }
-    private fun launch(media: String?=null) {
-        val result=shell("am start -W -f 0x10008000 -n $fixture"+(media?.let { " --es media $it" } ?: ""))
+    private fun launch(media: String?=null, displayId: Int?=null) {
+        val displayOption=displayId?.let { " --display $it" }.orEmpty()
+        val result=shell("am start -W$displayOption -f 0x10008000 -n $fixture"+(media?.let { " --es media $it" } ?: ""))
         assertFalse(result,result.contains("Error"))
         await("local video playing") { fixtureState().contains("video=playing") }
     }
@@ -109,6 +110,31 @@ class ImeVisibilityDeviceTest {
     @After fun cleanup() {
         shell("am broadcast -n ${fixture}\$FinishReceiver")
         main { ImeControl.requests.value=null }
+    }
+    @Test fun hardwareCandidatesFollowTheCursorAcrossDisplays() {
+        val external=InstrumentationRegistry.getArguments().getString("candidateDisplay")?.toIntOrNull()
+        Assume.assumeTrue("Provide a trusted external test display with local IME support",external!=null && external>0)
+        checkNotNull(external)
+        for (displayId in listOf(0,external,0)) {
+            click("close")
+            launch(displayId=displayId)
+            await("fixture focused on display $displayId") { fixtureState().contains("windowFocus=true") }
+            click("edit")
+            await("editor started on display $displayId") { ImeControl.state.value.editorActive && fixtureState().contains("focus=true") }
+            main { ImeControl.request(DisplayMode.HIDDEN) }
+            await("screen keyboard hidden") { ImeControl.state.value.mode==DisplayMode.HIDDEN && !ImeControl.state.value.keyboardVisible }
+            shell("input -d $displayId text kyou")
+            await("romaji reached the focused editor") { text()=="きょう" }
+            shell("input -d $displayId keyevent ${KeyEvent.KEYCODE_SPACE}")
+            await("panel anchored to the caret on display $displayId") {
+                diagnostic().contains("anchor=caret, display=$displayId,") &&
+                    shell("dumpsys window 'DualKey hardware candidates'").contains("mDisplayId=$displayId ")
+            }
+            shell("input -d $displayId keyevent ${KeyEvent.KEYCODE_ENTER}")
+            await("selected candidate committed on display $displayId") {
+                text()=="今日" && !shell("dumpsys window 'DualKey hardware candidates'").contains("Window #")
+            }
+        }
     }
     private fun mediaResult()=shell("dumpsys activity $fixture").lineSequence().firstOrNull { it.contains("FixtureMedia:") }.orEmpty()
     private fun keyboardAction(label: String,action: Int=AccessibilityNodeInfo.ACTION_CLICK) {
