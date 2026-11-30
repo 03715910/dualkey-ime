@@ -115,6 +115,8 @@ class ImeVisibilityDeviceTest {
         val external=InstrumentationRegistry.getArguments().getString("candidateDisplay")?.toIntOrNull()
         Assume.assumeTrue("Provide a trusted external test display with local IME support",external!=null && external>0)
         checkNotNull(external)
+        fun panelWindow()=shell("dumpsys window windows")
+            .substringAfter(" DualKey hardware candidates}:", "").substringBefore("\n  Window #")
         for (displayId in listOf(0,external,0)) {
             click("close")
             launch(displayId=displayId)
@@ -128,11 +130,11 @@ class ImeVisibilityDeviceTest {
             shell("input -d $displayId keyevent ${KeyEvent.KEYCODE_SPACE}")
             await("panel anchored to the caret on display $displayId") {
                 diagnostic().contains("anchor=caret, display=$displayId,") &&
-                    shell("dumpsys window 'DualKey hardware candidates'").contains("mDisplayId=$displayId ")
+                    panelWindow().contains("mDisplayId=$displayId ")
             }
             shell("input -d $displayId keyevent ${KeyEvent.KEYCODE_ENTER}")
             await("selected candidate committed on display $displayId") {
-                text()=="今日" && !shell("dumpsys window 'DualKey hardware candidates'").contains("Window #")
+                text()=="今日" && panelWindow().isEmpty()
             }
         }
     }
