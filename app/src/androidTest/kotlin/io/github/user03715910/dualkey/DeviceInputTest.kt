@@ -270,12 +270,14 @@ class DeviceInputTest {
                 it.isVisibleToUser && it.text?.toString()=="固定済み" && it.isSelected && it.contentDescription=="固定を解除"
             }!=null
             val page=rect("貼り付け履歴のページ")
-            val left=page.left+page.width()/5
-            val right=page.right-page.width()/5
+            val left=page.left+page.width()*3/10
+            val right=page.right-page.width()*3/10
             val y=page.centerY()
-            shell("input swipe $right $y $left $y 260")
-            await("left swipe shows the pinned page") { fixedStatusVisible() }
-            shell("input swipe $left $y $right $y 260")
+            shell("input swipe $right $y $left $y 380")
+            await("left swipe shows the pinned page") {
+                fixedStatusVisible() && findNode { it.contentDescription=="固定済みを表示" && it.isSelected }!=null
+            }
+            shell("input swipe $left $y $right $y 380")
             await("right swipe returns to recent copies") {
                 findNode { it.isVisibleToUser && it.text?.toString()=="最後にコピーした通常の文" }!=null &&
                     findNode { it.contentDescription=="最近のコピーを表示" && it.isSelected }!=null

@@ -15,8 +15,6 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
-import androidx.viewpager.widget.PagerAdapter
-import androidx.viewpager.widget.ViewPager
 import io.github.dualkey.core.DisplayMode
 import io.github.dualkey.core.Candidate
 import io.github.dualkey.core.CandidateLists
@@ -467,7 +465,7 @@ class KeyboardUi(private val context: Context, private val callback: (String) ->
         pinMedia: (io.github.user03715910.dualkey.data.MediaHistoryEntry)->Unit,
         loadMedia: (io.github.user03715910.dualkey.data.MediaHistoryEntry,ImageView)->Unit,
         startOnRecent: Boolean=false) {
-        val previousPage=if (startOnRecent) 0 else translationPanel.findViewById<ViewPager>(clipboardPagerId)?.currentItem ?: 0
+        val previousPage=if (startOnRecent) 0 else translationPanel.findViewById<ClipboardPager>(clipboardPagerId)?.displayedChild ?: 0
         translationPanel.removeAllViews(); translationPanel.visibility=View.VISIBLE; candidateExpanded=false; updateBody()
         translationPanel.addView(LinearLayout(context).apply {
             gravity=Gravity.CENTER_VERTICAL
@@ -561,26 +559,17 @@ class KeyboardUi(private val context: Context, private val callback: (String) ->
             }
         if (enabled) {
             val pages=listOf(historyPage(recent,"最近のコピーはありません"),historyPage(pinned,"固定済みの項目はありません"))
-            val pager=ViewPager(context).apply {
+            val pager=ClipboardPager(context).apply {
                 id=clipboardPagerId
                 contentDescription="貼り付け履歴のページ"
                 layoutParams=LinearLayout.LayoutParams(-1,dp(128))
-                isFocusable=false
-                adapter=object: PagerAdapter() {
-                    override fun getCount()=pages.size
-                    override fun isViewFromObject(view: View,item: Any)=view===item
-                    override fun instantiateItem(container: ViewGroup,position: Int): Any =
-                        pages[position].also(container::addView)
-                    override fun destroyItem(container: ViewGroup,position: Int,item: Any) {
-                        container.removeView(item as View)
-                    }
-                }
-                setCurrentItem(previousPage,false)
+                pages.forEach { addView(it,FrameLayout.LayoutParams(-1,-1)) }
+                displayedChild=previousPage
             }
             val tabs=LinearLayout(context).apply { isBaselineAligned=false }
             val tabButtons=listOf("最近のコピー","固定済み").mapIndexed { index,label ->
                 button(label,"noop",true,description="${label}を表示").apply {
-                    setOnClickListener { pager.setCurrentItem(index,true) }
+                    setOnClickListener { pager.selectPage(index) }
                     tabs.addView(this)
                 }
             }
@@ -593,9 +582,7 @@ class KeyboardUi(private val context: Context, private val callback: (String) ->
                 }
             }
             showSelectedPage(previousPage)
-            pager.addOnPageChangeListener(object: ViewPager.SimpleOnPageChangeListener() {
-                override fun onPageSelected(position: Int) { showSelectedPage(position) }
-            })
+            pager.onPageSelected=::showSelectedPage
             translationPanel.addView(tabs)
             translationPanel.addView(pager)
         }
