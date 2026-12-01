@@ -228,6 +228,50 @@ class DeviceInputTest {
         }
         assertNull(findNode { it.contentDescription=="記号の一覧" })
     }
+    @Test fun toolbarPressEffectsStayWithinTheirButtons() {
+        val app=instrumentation.targetContext.applicationContext as DualKeyApp
+        main {
+            val keyboard=io.github.user03715910.dualkey.ime.KeyboardUi(activity,{},{})
+            keyboard.rebuild(app.settings.state.value,false,0,DisplayMode.FULL,null,false)
+            val toolbar=keyboard.root.findViewById<android.widget.LinearLayout>(R.id.toolbar)
+            assertEquals(5,toolbar.childCount)
+            for (index in 0 until toolbar.childCount) {
+                val button=toolbar.getChildAt(index)
+                val ripple=button.background as android.graphics.drawable.RippleDrawable
+                assertNotNull(button.contentDescription.toString(),ripple.findDrawableByLayerId(android.R.id.mask))
+                val bounds=Rect(4,4,84,36)
+                ripple.bounds=bounds
+                ripple.setHotspot(5f,5f)
+                button.isPressed=true
+                assertTrue(button.contentDescription.toString(),bounds.contains(ripple.dirtyBounds))
+                button.isPressed=false
+            }
+        }
+    }
+    @Test fun clipboardPinShowsStatusAndCanBeReleased() {
+        val app=instrumentation.targetContext.applicationContext as DualKeyApp
+        runBlocking { app.settings.set(Prefs.clipboardHistory,true); app.settings.state.first { it.clipboardHistory } }
+        try {
+            val sample="固定表示の確認"
+            copy(sample)
+            await("clipboard text saved") { app.clipboard.current().any { it.text==sample } }
+            hold(rect("貼り付け"))
+            clickLabel("履歴を固定")
+            fun fixedStatusVisible() = findNode {
+                it.text?.toString()=="固定済み" && it.isSelected && it.contentDescription=="固定を解除"
+            }!=null
+            await("pinned row is marked") { fixedStatusVisible() }
+            clickLabel("閉じる")
+            hold(rect("貼り付け"))
+            await("pinned status shown when history is reopened") { fixedStatusVisible() }
+            captureHardware("clipboard-pinned")
+            clickLabel("固定を解除")
+            await("regular row is restored") {
+                findNode { it.contentDescription=="履歴を固定" && it.text?.toString()=="固定" && !it.isSelected }!=null
+            }
+            assertFalse(app.clipboard.current().single { it.text==sample }.pinned)
+        } finally { runBlocking { app.settings.set(Prefs.clipboardHistory,false) } }
+    }
     @Test fun japaneseQwertyAndEnglishFlickUseIndependentSavedLayouts() {
         val app=instrumentation.targetContext.applicationContext as DualKeyApp
         runBlocking { app.settings.set(Prefs.japaneseLayout,"QWERTY"); app.settings.set(Prefs.englishLayout,"FLICK"); app.settings.state.first { it.japaneseQwerty && it.englishFlick } }

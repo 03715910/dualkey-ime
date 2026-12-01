@@ -137,6 +137,14 @@ class KeyboardUi(private val context: Context, private val callback: (String) ->
         v.background = RippleDrawable(ColorStateList.valueOf(if (dark) 0x33FFFFFF else 0x22087F8C),shape,null)
         v.layoutParams = LinearLayout.LayoutParams(0,dp(keyHeight),1f).apply { setMargins(dp(2),dp(2),dp(2),dp(2)) }
     }
+    private fun smallButtonBackground(fillColor: Int? = null): RippleDrawable {
+        fun roundedShape(color: Int) = GradientDrawable().apply {
+            setColor(color)
+            cornerRadius=dp(7).toFloat()
+        }
+        val pressColor=if (dark || fillColor!=null) 0x33FFFFFF else 0x22087F8C
+        return RippleDrawable(ColorStateList.valueOf(pressColor),fillColor?.let(::roundedShape),roundedShape(Color.WHITE))
+    }
     private fun button(label: String, action: String, small: Boolean = false, function: Boolean = false,
         description: String = label): TextView = (if (action=="delete") {
         FlickKey(context,listOf("delete","delete_all","","",""),dp(flickDp).toFloat(),feedback,callback,
@@ -148,7 +156,7 @@ class KeyboardUi(private val context: Context, private val callback: (String) ->
         if (small) {
             layoutParams.height = dp(32)
             setAutoSizeTextTypeUniformWithConfiguration(10,13,1,TypedValue.COMPLEX_UNIT_SP)
-            background=RippleDrawable(ColorStateList.valueOf(0x22087F8C),null,null)
+            background=smallButtonBackground()
         } else if (function) {
             setAutoSizeTextTypeUniformWithConfiguration(11,16,1,TypedValue.COMPLEX_UNIT_SP)
             background=RippleDrawable(ColorStateList.valueOf(0x22087F8C),GradientDrawable().apply {
@@ -455,7 +463,7 @@ class KeyboardUi(private val context: Context, private val callback: (String) ->
         loadMedia: (io.github.user03715910.dualkey.data.MediaHistoryEntry,ImageView)->Unit) {
         translationPanel.removeAllViews(); translationPanel.visibility=View.VISIBLE; candidateExpanded=false; updateBody()
         translationPanel.addView(TextView(context).apply {
-            text=if (!enabled) "履歴保存はOFFです。設定の「入力とサイズ」で有効にできます。" else if (entries.isEmpty() && media.isEmpty() && screenshots.isEmpty()) "保存した履歴はありません（文字は24時間以内）" else "クリップボード履歴・新しい順"
+            text=if (!enabled) "履歴保存はOFFです。設定の「入力とサイズ」で有効にできます。" else if (entries.isEmpty() && media.isEmpty() && screenshots.isEmpty()) "保存した履歴はありません" else "クリップボード履歴"
             textSize=13f; setTextColor(ink); setPadding(dp(8),dp(4),dp(8),dp(4))
         })
         translationPanel.addView(android.widget.Switch(context).apply {
@@ -483,15 +491,21 @@ class KeyboardUi(private val context: Context, private val callback: (String) ->
                 val delete=button("削除","noop",true)
                 val pin=button("固定","noop",true)
                 row.addView(preview,LinearLayout.LayoutParams(dp(44),dp(44)))
-                row.addView(label,LinearLayout.LayoutParams(0,-2,1f)); row.addView(pin,LinearLayout.LayoutParams(dp(50),dp(44))); row.addView(delete,LinearLayout.LayoutParams(dp(56),dp(44)))
+                row.addView(label,LinearLayout.LayoutParams(0,-2,1f))
+                row.addView(pin,LinearLayout.LayoutParams(dp(64),dp(40)).apply { gravity=Gravity.CENTER_VERTICAL })
+                row.addView(delete,LinearLayout.LayoutParams(dp(56),dp(44)))
                 return ClipboardCell(row,label,delete,preview,pin)
             }
             override fun onBindViewHolder(holder: ClipboardCell,adapterPosition: Int) {
-                val position=ordered[adapterPosition].first
+                val (position,_,isPinned)=ordered[adapterPosition]
                 holder.preview.tag=null
                 holder.pin.visibility=if (position<mediaEnd) View.VISIBLE else View.GONE
-                holder.pin.text=if (ordered[adapterPosition].third) "解除" else "固定"
-                holder.pin.contentDescription=if (ordered[adapterPosition].third) "固定を解除" else "履歴を固定"
+                holder.pin.isSelected=isPinned
+                holder.pin.text=if (isPinned) "固定済み" else "固定"
+                holder.pin.setTextColor(if (isPinned) Color.WHITE else ink)
+                holder.pin.background=smallButtonBackground(if (isPinned) Color.rgb(0,105,117) else null)
+                holder.pin.contentDescription=if (isPinned) "固定を解除" else "履歴を固定"
+                ViewCompat.setStateDescription(holder.pin,if (isPinned) "固定済み" else null)
                 if (position<entries.size) {
                     val entry=entries[position]; holder.label.text=entry.text; holder.label.contentDescription="履歴 ${position+1}：${entry.text}"
                     holder.preview.setImageDrawable(null); holder.preview.visibility=View.GONE; holder.preview.setOnClickListener(null)
