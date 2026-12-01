@@ -1,16 +1,16 @@
 {
   "packageName": "io.github.user03715910.dualkey",
-  "versionCode": 47,
-  "versionName": "0.1.44",
+  "versionCode": 48,
+  "versionName": "0.1.45",
   "releaseDate": "2026-12-01",
-  "apkUrl": "https://github.com/03715910/dualkey-ime/releases/download/v0.1.44/DualKeyIME-0.1.44.apk",
+  "apkUrl": "https://github.com/03715910/dualkey-ime/releases/download/v0.1.45/DualKeyIME-0.1.45.apk",
   "websiteUrl": "https://03715910.github.io/dualkey-ime/",
-  "sha256": "26cedd1b0e0afabd2f812214fc7eb9bd69b5c02dba9f749fb28175e6c1d1ca3b",
-  "sizeBytes": 102360424,
+  "sha256": "2aca01e59b2dc57bc6de6bc2365ecb16f53dc2164f2ce413b117ad57ef4ac921",
+  "sizeBytes": 102360160,
   "minSdk": 26,
   "required": false,
   "releaseNotes": [
-    "物理キーボードの変換候補を、Androidが割り当てたIMEと同じ画面のカーソル付近へ表示するよう調整しました。",
-    "使い方ガイドに、Samsung DeXで候補がスマホ側に表示される場合の設定を追加しました。"
+    "キーボード上部の「記号一覧」や「貼り付け」などで、押したときの色がボタンの外へはみ出さないようにしました。",
+    "貼り付け履歴の固定状態を、色付きの「固定済み」ボタンで表示します。"
   ]
 }
