@@ -1,6 +1,21 @@
 [
   {
     "packageName": "io.github.user03715910.dualkey",
+    "versionCode": 50,
+    "versionName": "0.1.47",
+    "releaseDate": "2026-12-01",
+    "apkUrl": "https://github.com/03715910/dualkey-ime/releases/download/v0.1.47/DualKeyIME-0.1.47.apk",
+    "websiteUrl": "https://03715910.github.io/dualkey-ime/",
+    "sha256": "320b4c340b2c9843fb59c40bce5e1767acfac538b83a5c38a4e7449634abce33",
+    "sizeBytes": 102360160,
+    "minSdk": 26,
+    "required": false,
+    "releaseNotes": [
+      "貼り付け履歴の「全削除」で通常の項目だけを削除し、固定済みのテキスト・画像・動画を残します。"
+    ]
+  },
+  {
+    "packageName": "io.github.user03715910.dualkey",
     "versionCode": 49,
     "versionName": "0.1.46",
     "releaseDate": "2026-12-01",
