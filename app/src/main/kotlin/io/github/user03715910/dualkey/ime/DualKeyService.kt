@@ -1405,7 +1405,7 @@ class DualKeyService : InputMethodService() {
         ui?.showClipboard(app.clipboard.current(),settings.clipboardHistory,
             { entry -> if (entry in app.clipboard.current()) pasteText(entry.text) },
             { entry -> app.clipboard.remove(entry) },
-            { dismissedScreenshot=displayedScreenshot ?: dismissedScreenshot; clearScreenshot(); clearMediaHistory(); app.clipboard.clear(); clipboardHistory() },
+            { dismissedScreenshot=displayedScreenshot ?: dismissedScreenshot; clearScreenshot(); app.clipboard.clearUnpinned() },
             { clipboardShowing=false; ui?.hideTranslation() },
             media, settings.clipboardLimit,
             { entry -> if (entry in app.clipboardMedia.pinnedEntries.value || currentMedia().any { it.media==entry.media }) sendMedia(entry.media) },

@@ -42,12 +42,12 @@ class ClipboardHistoryStore(context: Context,private val scope: CoroutineScope,p
     private var appliedClearEpoch=0L
     private val snapshot=MutableStateFlow<List<ClipboardEntry>>(emptyList())
     val state=snapshot.asStateFlow()
-    private val clears=MutableStateFlow(0L)
-    val clearEvents=clears.asStateFlow()
+    internal data class ClearEvent(val generation: Long,val lastFullClear: Long)
+    private val clears=MutableStateFlow(ClearEvent(0L,0L))
+    internal val clearEvents=clears.asStateFlow()
     fun current(): List<ClipboardEntry> =
         if (settings.state.value.clipboardHistory) unexpired(snapshot.value,System.currentTimeMillis()) else emptyList()
     fun prune() { updateHistory { unexpired(it,System.currentTimeMillis()) } }
-    @Volatile private var epoch=0L
     @Volatile internal var clearedThrough=0L
         private set
     init {
@@ -64,7 +64,8 @@ class ClipboardHistoryStore(context: Context,private val scope: CoroutineScope,p
             settings.state.map { Triple(it.preferencesReadable,it.clipboardHistory,it.clipboardLimit) }
                 .distinctUntilChanged().collect { (readable,enabled,_) ->
                     if (!readable) return@collect
-                    if (!enabled) clear() else updateHistory { limitEntries(it,settings.state.value.clipboardLimit) }
+                    if (!enabled) clear(includePinned=true)
+                    else updateHistory { limitEntries(it,settings.state.value.clipboardLimit) }
                 }
         }
     }
@@ -153,13 +154,12 @@ class ClipboardHistoryStore(context: Context,private val scope: CoroutineScope,p
     }
 
     private fun updateHistory(change: (List<ClipboardEntry>)->List<ClipboardEntry>): Job {
-        val generation=epoch
+        val generation=clears.value.generation
         return scope.launch(Dispatchers.IO) {
             loaded.await()
             mutex.withLock {
-                if (generation!=epoch || !settings.state.value.clipboardHistory) return@withLock
-                applyPendingClear()
-                if (generation!=epoch || !readHistory()) return@withLock
+                if (generation!=clears.value.generation || !settings.state.value.clipboardHistory) return@withLock
+                if (!applyPendingClear() || generation!=clears.value.generation || !readHistory()) return@withLock
                 val previous=snapshot.value
                 val updated=change(previous)
                 if (updated!=previous && persistHistory(updated)) snapshot.value=updated
@@ -193,20 +193,33 @@ class ClipboardHistoryStore(context: Context,private val scope: CoroutineScope,p
     }
     fun remove(entry: ClipboardEntry) { updateHistory { entries -> entries.filterNot { it==entry } } }
 
-    private fun applyPendingClear() {
-        val generation=epoch
-        if (appliedClearEpoch==generation) return
-        file.delete()
-        snapshot.value=emptyList()
-        historyRead=true
-        appliedClearEpoch=generation
+    private fun applyPendingClear(): Boolean {
+        val event=clears.value
+        if (appliedClearEpoch==event.generation) return true
+        if (event.lastFullClear>appliedClearEpoch) {
+            file.delete()
+            snapshot.value=emptyList()
+            historyRead=true
+        } else {
+            if (!readHistory()) return false
+            val previous=snapshot.value
+            val pinned=previous.filter { it.pinned }
+            if (pinned!=previous && !persistHistory(pinned)) return false
+            snapshot.value=pinned
+        }
+        appliedClearEpoch=event.generation
+        return true
     }
 
-    @Synchronized fun clear() {
+    fun clearUnpinned(): Deferred<Boolean> = clear(includePinned=false)
+
+    @Synchronized private fun clear(includePinned: Boolean): Deferred<Boolean> {
         if (settings.state.value.clipboardHistory) clearedThrough=System.currentTimeMillis()
         clearScreenshots()
-        epoch++
-        clears.value=epoch
-        scope.launch(Dispatchers.IO) { loaded.await(); mutex.withLock { applyPendingClear() } }
+        val previous=clears.value
+        val generation=previous.generation+1
+        // A later ordinary clear must not hide an opt-out from a state flow collector.
+        clears.value=ClearEvent(generation,if (includePinned) generation else previous.lastFullClear)
+        return scope.async(Dispatchers.IO) { loaded.await(); mutex.withLock { applyPendingClear() } }
     }
 }

@@ -134,4 +134,19 @@ class ClipboardHistoryPersistenceTest {
             }
         }
     }
+
+    @Test fun bulkDeletionKeepsPinnedTextAfterReopeningStore() = runBlocking {
+        withHistory { context,file ->
+            file.writeText(validHistory(System.currentTimeMillis()).toString())
+            withStore(context) { store ->
+                assertEquals(listOf(pinned,recent),store.awaitHistory().map { it.text })
+                assertTrue(withTimeout(10_000) { store.clearUnpinned().await() })
+                assertEquals(listOf(pinned),store.current().map { it.text })
+            }
+            withStore(context) { store ->
+                assertEquals(listOf(pinned),store.awaitHistory().map { it.text })
+                assertTrue(store.current().single().pinned)
+            }
+        }
+    }
 }

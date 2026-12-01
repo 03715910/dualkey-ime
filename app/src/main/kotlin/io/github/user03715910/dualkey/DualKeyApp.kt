@@ -46,9 +46,16 @@ class DualKeyApp : Application(), InputManager.InputDeviceListener {
         inputManager.registerInputDeviceListener(this,Handler(Looper.getMainLooper()))
         refreshHardwareKeyboard()
         clipboardMedia // remove expired staging from an earlier process
-        scope.launch { clipboard.clearEvents.filter { it!=0L }.collect {
-            clipboardMedia.clearPinned(); clipboardMedia.saveHistory(emptyList())
-        } }
+        scope.launch {
+            var lastFullClear=0L
+            clipboard.clearEvents.filter { it.generation!=0L }.collect { event ->
+                clipboardMedia.saveHistory(emptyList())
+                if (event.lastFullClear>lastFullClear) {
+                    lastFullClear=event.lastFullClear
+                    clipboardMedia.clearPinned()
+                }
+            }
+        }
         scope.launch { settings.awaitLoaded(); settings.state.map { it.autoCheck }.distinctUntilChanged().collect { UpdateScheduler.schedule(this@DualKeyApp, it) } }
         scope.launch {
             settings.awaitLoaded()

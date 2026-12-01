@@ -193,9 +193,19 @@ class ImeVisibilityDeviceTest {
             await("JPEG pinned for permanent reuse") {
                 app.clipboardMedia.pinnedEntries.value.any { it.media.mime=="image/jpeg" && it.media.file.isFile }
             }
+            val pinned=app.clipboardMedia.pinnedEntries.value.single { it.media.mime=="image/jpeg" }
+            keyboardAction("全削除")
+            keyboardAction("通常分を削除")
+            await("ordinary images cleared") { app.clipboardMedia.restoreHistory().isEmpty() }
+            assertTrue("The pinned image must remain available on disk",pinned.media.file.isFile)
+            keyboardAction("閉じる")
+            keyboardAction("貼り付け",AccessibilityNodeInfo.ACTION_LONG_CLICK)
             keyboardAction("画像 · JPEG")
             await("pinned JPEG received from history") { mediaResult().contains("image/jpeg; match=true") }
-        } finally { runBlocking { app.settings.set(Prefs.clipboardHistory,false) } }
+        } finally {
+            runBlocking { app.settings.set(Prefs.clipboardHistory,false) }
+            await("disabling history removes pinned media") { app.clipboardMedia.pinnedEntries.value.isEmpty() }
+        }
     }
     @Test fun copiedImageRemainsInHistoryWhenCopiedWithKeyboardHidden() {
         runBlocking { app.settings.set(Prefs.clipboardHistory,true); app.settings.state.first { it.clipboardHistory } }
@@ -268,7 +278,7 @@ class ImeVisibilityDeviceTest {
             keyboardAction("貼り付け",AccessibilityNodeInfo.ACTION_LONG_CLICK)
             keyboardAction("画像 · PNG")
             await("earlier unpinned PNG is available after service recreation") { mediaResult().contains("image/png; match=true") }
-            app.clipboard.clear()
+            app.clipboard.clearUnpinned()
             await("deletion also clears the persistent media index") { app.clipboardMedia.restoreHistory().isEmpty() }
         } finally {
             shell("ime enable $ime"); shell("ime set $ime")

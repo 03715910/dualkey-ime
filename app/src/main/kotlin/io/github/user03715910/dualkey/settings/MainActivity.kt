@@ -368,8 +368,12 @@ class MainActivity : AppCompatActivity() {
             text("初期状態はOFFです。ONにすると、DualKeyの通常入力中に取得できた文字列を端末内だけに保存します。通常の文字履歴は24時間で期限切れになります。固定した項目に有効期限はありません。OFFにすると固定した項目も削除します。")
             text("機密フラグ付きのコピー、パスワード・数字入力欄でのコピー、メールアドレス、暗証番号のような数字列は保存対象外です。通常のWebリンクは保存できます。認証情報が含まれうるクエリやフラグメント付きのURLは除外します。秘密の文章を扱うときは履歴をOFFにしてください。貼り付けは履歴OFFでも使えます。")
             button("クリップボード履歴を全削除") {
-                AlertDialog.Builder(this).setMessage("保存したクリップボード履歴を削除しますか？")
-                    .setPositiveButton("削除") { _,_ -> app.clipboard.clear(); toast("履歴を削除しました") }.setNegativeButton("戻る",null).show()
+                AlertDialog.Builder(this).setMessage("固定済みの項目を残して、通常のクリップボード履歴をすべて削除しますか？")
+                    .setPositiveButton("通常分を削除") { _,_ -> lifecycleScope.launch {
+                        val deleted=app.clipboard.clearUnpinned().await()
+                        toast(if (deleted) "通常の履歴を削除しました" else "通常の履歴をすべて削除できませんでした")
+                    } }
+                    .setNegativeButton("戻る",null).show()
             }
         }
         section("削除の長押し") {

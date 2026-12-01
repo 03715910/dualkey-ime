@@ -545,9 +545,19 @@ class DeviceInputTest {
         hold(rect("貼り付け")); assertEquals("",inputText())
         clickLabel("履歴 2：一つ目の文章"); assertEquals("一つ目の文章",inputText())
         hold(rect("貼り付け")); clickLabel("履歴 2を削除"); await("one clip remains") { app.clipboard.current().size==1 }
-        clickLabel("全削除"); clickLabel("削除する"); await("all clips deleted") { app.clipboard.current().isEmpty() }
-        clickLabel("閉じる"); hold(rect("貼り付け")); assertTrue("Opening history must not resurrect the system's current clip",app.clipboard.current().isEmpty())
+        clickLabel("履歴を固定")
+        await("remaining text pinned") { app.clipboard.current().singleOrNull()?.pinned==true }
+        copy("通常の削除対象")
+        await("ordinary text recorded") { app.clipboard.current().size==2 }
+        clickLabel("全削除"); clickLabel("通常分を削除")
+        val fixed=app.clipboard.current().first { it.pinned }
+        await("only pinned text remains") { app.clipboard.current()==listOf(fixed) }
+        clickLabel("閉じる"); hold(rect("貼り付け"))
+        assertEquals("Opening history must not resurrect the system's current clip",listOf(fixed),app.clipboard.current())
+        assertTrue(findNode { it.text?.toString()=="全削除" }?.isEnabled==false)
         captureHardware("clipboard-history")
+        clickLabel("履歴 1：二つ目の文章")
+        assertEquals("一つ目の文章二つ目の文章",inputText())
     }
     @Test fun ordinaryDatesLinksAndMultilineTextCanBePastedAndRetained() {
         val app=instrumentation.targetContext.applicationContext as DualKeyApp
@@ -587,6 +597,8 @@ class DeviceInputTest {
         val app=instrumentation.targetContext.applicationContext as DualKeyApp
         runBlocking { app.settings.set(Prefs.clipboardHistory,true); app.settings.state.first { it.clipboardHistory } }
         copy("保存できる普通の文章"); await("ordinary clip saved") { app.clipboard.current().size==1 }
+        app.clipboard.togglePin(app.clipboard.current().single())
+        await("text pinned before disabling history") { app.clipboard.current().singleOrNull()?.pinned==true }
         copy("機密の短文",true); SystemClock.sleep(250); assertFalse(app.clipboard.current().any { it.text=="機密の短文" })
         touch(rect("貼り付け")); assertEquals("機密の短文",inputText())
         runBlocking { app.settings.set(Prefs.clipboardHistory,false); app.settings.state.first { !it.clipboardHistory } }

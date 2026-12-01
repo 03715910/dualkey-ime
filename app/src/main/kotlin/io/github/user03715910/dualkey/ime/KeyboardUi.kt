@@ -547,9 +547,14 @@ class KeyboardUi(private val context: Context, private val callback: (String) ->
         translationPanel.addView(LinearLayout(context).apply {
             isBaselineAligned=false
             addView(button("閉じる","noop",true).apply { setOnClickListener { close() } })
-            addView(button("全削除","noop",true).apply { isEnabled=enabled && (entries.isNotEmpty() || media.isNotEmpty() || screenshots.isNotEmpty()); setOnClickListener {
-                text="削除する"; setOnClickListener { clear() }
-            } })
+            addView(button("全削除","noop",true).apply {
+                isEnabled=enabled && (entries.any { !it.pinned } || media.any { !it.pinned } || screenshots.isNotEmpty())
+                setOnClickListener {
+                    text="通常分を削除"
+                    contentDescription="固定済みを残して通常の履歴を削除"
+                    setOnClickListener { clear() }
+                }
+            })
         })
     }
     private class ClipboardCell(row: View,val label: TextView,val delete: TextView,val preview: ImageView,val pin: TextView): androidx.recyclerview.widget.RecyclerView.ViewHolder(row)
