@@ -13,6 +13,10 @@ import android.view.*
 import android.widget.*
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.RecyclerView
+import androidx.viewpager.widget.PagerAdapter
+import androidx.viewpager.widget.ViewPager
 import io.github.dualkey.core.DisplayMode
 import io.github.dualkey.core.Candidate
 import io.github.dualkey.core.CandidateLists
@@ -53,6 +57,7 @@ class KeyboardUi(private val context: Context, private val callback: (String) ->
     private val numberRow = root.findViewById<LinearLayout>(R.id.number_row)
     private val keys = root.findViewById<LinearLayout>(R.id.key_area)
     val translationPanel: LinearLayout = root.findViewById(R.id.translation_panel)
+    private val clipboardPagerId=View.generateViewId()
     private val dark = context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
     private val ink = if (dark) Color.rgb(233,241,243) else Color.rgb(23,47,53)
     private val keyColor = if (dark) Color.rgb(48,65,72) else Color.WHITE
@@ -460,32 +465,34 @@ class KeyboardUi(private val context: Context, private val callback: (String) ->
         saveHistory: (Boolean)->Unit,
         pinText: (io.github.user03715910.dualkey.data.ClipboardEntry)->Unit,
         pinMedia: (io.github.user03715910.dualkey.data.MediaHistoryEntry)->Unit,
-        loadMedia: (io.github.user03715910.dualkey.data.MediaHistoryEntry,ImageView)->Unit) {
+        loadMedia: (io.github.user03715910.dualkey.data.MediaHistoryEntry,ImageView)->Unit,
+        startOnRecent: Boolean=false) {
+        val previousPage=if (startOnRecent) 0 else translationPanel.findViewById<ViewPager>(clipboardPagerId)?.currentItem ?: 0
         translationPanel.removeAllViews(); translationPanel.visibility=View.VISIBLE; candidateExpanded=false; updateBody()
-        translationPanel.addView(TextView(context).apply {
-            text=if (!enabled) "履歴保存はOFFです。設定の「入力とサイズ」で有効にできます。" else if (entries.isEmpty() && media.isEmpty() && screenshots.isEmpty()) "保存した履歴はありません" else "クリップボード履歴"
-            textSize=13f; setTextColor(ink); setPadding(dp(8),dp(4),dp(8),dp(4))
-        })
-        translationPanel.addView(android.widget.Switch(context).apply {
-            text="履歴を保存"; textSize=13f; setTextColor(ink); isChecked=enabled
-            setPadding(dp(8),0,dp(8),0)
-            setOnCheckedChangeListener { _,checked -> saveHistory(checked) }
+        translationPanel.addView(LinearLayout(context).apply {
+            gravity=Gravity.CENTER_VERTICAL
+            isBaselineAligned=false
+            addView(TextView(context).apply {
+                text=if (enabled) "クリップボード履歴" else "履歴保存はOFFです"
+                textSize=13f; setTextColor(ink); setPadding(dp(8),dp(4),dp(8),dp(4))
+            },LinearLayout.LayoutParams(0,-2,1f))
+            addView(Switch(context).apply {
+                text="履歴を保存"; textSize=13f; setTextColor(ink); isChecked=enabled
+                setPadding(0,0,dp(8),0)
+                setOnCheckedChangeListener { _,checked -> saveHistory(checked) }
+            })
         })
         val mediaEnd=entries.size+media.size
         val copied=entries.mapIndexed { index,entry -> Triple(index,entry.time,entry.pinned) } +
             media.mapIndexed { index,entry -> Triple(entries.size+index,entry.copiedAt,entry.pinned) }
         val pinned=copied.filter { it.third }.sortedByDescending { it.second }
-        val recent=copied.filterNot { it.third }.sortedByDescending { it.second }.take(limit)
-        val ordered=pinned+(recent+screenshots.mapIndexed { index,entry -> Triple(mediaEnd+index,entry.addedAt,false) })
+        val recent=(copied.filterNot { it.third }.sortedByDescending { it.second }.take(limit) +
+            screenshots.mapIndexed { index,entry -> Triple(mediaEnd+index,entry.addedAt,false) })
             .sortedByDescending { it.second }
-        val list=androidx.recyclerview.widget.RecyclerView(context).apply {
-            layoutParams=LinearLayout.LayoutParams(-1,dp(128)); isFocusable=false
-            layoutManager=androidx.recyclerview.widget.LinearLayoutManager(context); itemAnimator=null
-        }
-        list.adapter=object: androidx.recyclerview.widget.RecyclerView.Adapter<ClipboardCell>() {
+        fun rowAdapter(ordered: List<Triple<Int,Long,Boolean>>) = object: RecyclerView.Adapter<ClipboardCell>() {
             override fun getItemCount()=ordered.size
             override fun onCreateViewHolder(parent: ViewGroup,type: Int): ClipboardCell {
-                val row=LinearLayout(context).apply { isBaselineAligned=false; layoutParams=androidx.recyclerview.widget.RecyclerView.LayoutParams(-1,-2) }
+                val row=LinearLayout(context).apply { isBaselineAligned=false; layoutParams=RecyclerView.LayoutParams(-1,-2) }
                 val label=TextView(context).apply { textSize=16f; setTextColor(ink); minHeight=dp(44); maxLines=2; ellipsize=android.text.TextUtils.TruncateAt.END; setPadding(dp(8),dp(4),dp(8),dp(4)); isFocusable=false }
                 val preview=ImageView(context).apply { scaleType=ImageView.ScaleType.CENTER_CROP; importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO }
                 val delete=button("削除","noop",true)
@@ -507,9 +514,9 @@ class KeyboardUi(private val context: Context, private val callback: (String) ->
                 holder.pin.contentDescription=if (isPinned) "固定を解除" else "履歴を固定"
                 ViewCompat.setStateDescription(holder.pin,if (isPinned) "固定済み" else null)
                 if (position<entries.size) {
-                    val entry=entries[position]; holder.label.text=entry.text; holder.label.contentDescription="履歴 ${position+1}：${entry.text}"
+                    val entry=entries[position]; holder.label.text=entry.text; holder.label.contentDescription="履歴 ${adapterPosition+1}：${entry.text}"
                     holder.preview.setImageDrawable(null); holder.preview.visibility=View.GONE; holder.preview.setOnClickListener(null)
-                    holder.label.setOnClickListener { paste(entry) }; holder.delete.contentDescription="履歴 ${position+1}を削除"
+                    holder.label.setOnClickListener { paste(entry) }; holder.delete.contentDescription="履歴 ${adapterPosition+1}を削除"
                     holder.delete.setOnClickListener { remove(entry) }
                     holder.pin.setOnClickListener { pinText(entry) }
                 } else if (position<mediaEnd) {
@@ -520,7 +527,7 @@ class KeyboardUi(private val context: Context, private val callback: (String) ->
                     holder.preview.setImageBitmap(entry.preview); holder.preview.visibility=if (entry.preview!=null) View.VISIBLE else View.GONE
                     holder.preview.setOnClickListener { pasteMedia(entry) }
                     holder.label.setOnClickListener { pasteMedia(entry) }
-                    holder.delete.contentDescription="メディア履歴 ${position-entries.size+1}を削除"
+                    holder.delete.contentDescription="メディア履歴 ${adapterPosition+1}を削除"
                     holder.delete.setOnClickListener { removeMedia(entry) }
                     holder.pin.setOnClickListener { pinMedia(entry) }
                     if (entry.preview==null) {
@@ -543,7 +550,55 @@ class KeyboardUi(private val context: Context, private val callback: (String) ->
                 }
             }
         }
-        translationPanel.addView(list)
+        fun historyPage(rows: List<Triple<Int,Long,Boolean>>,emptyMessage: String): View =
+            if (rows.isEmpty()) TextView(context).apply {
+                text=emptyMessage; textSize=14f; setTextColor(ink); gravity=Gravity.CENTER
+            } else RecyclerView(context).apply {
+                isFocusable=false
+                layoutManager=LinearLayoutManager(context)
+                itemAnimator=null
+                adapter=rowAdapter(rows)
+            }
+        if (enabled) {
+            val pages=listOf(historyPage(recent,"最近のコピーはありません"),historyPage(pinned,"固定済みの項目はありません"))
+            val pager=ViewPager(context).apply {
+                id=clipboardPagerId
+                contentDescription="貼り付け履歴のページ"
+                layoutParams=LinearLayout.LayoutParams(-1,dp(128))
+                isFocusable=false
+                adapter=object: PagerAdapter() {
+                    override fun getCount()=pages.size
+                    override fun isViewFromObject(view: View,item: Any)=view===item
+                    override fun instantiateItem(container: ViewGroup,position: Int): Any =
+                        pages[position].also(container::addView)
+                    override fun destroyItem(container: ViewGroup,position: Int,item: Any) {
+                        container.removeView(item as View)
+                    }
+                }
+                setCurrentItem(previousPage,false)
+            }
+            val tabs=LinearLayout(context).apply { isBaselineAligned=false }
+            val tabButtons=listOf("最近のコピー","固定済み").mapIndexed { index,label ->
+                button(label,"noop",true,description="${label}を表示").apply {
+                    setOnClickListener { pager.setCurrentItem(index,true) }
+                    tabs.addView(this)
+                }
+            }
+            fun showSelectedPage(index: Int) {
+                tabButtons.forEachIndexed { page,tab ->
+                    val selected=page==index
+                    tab.isSelected=selected
+                    tab.setTextColor(if (selected) Color.WHITE else ink)
+                    tab.background=smallButtonBackground(if (selected) Color.rgb(0,105,117) else null)
+                }
+            }
+            showSelectedPage(previousPage)
+            pager.addOnPageChangeListener(object: ViewPager.SimpleOnPageChangeListener() {
+                override fun onPageSelected(position: Int) { showSelectedPage(position) }
+            })
+            translationPanel.addView(tabs)
+            translationPanel.addView(pager)
+        }
         translationPanel.addView(LinearLayout(context).apply {
             isBaselineAligned=false
             addView(button("閉じる","noop",true).apply { setOnClickListener { close() } })
@@ -557,5 +612,5 @@ class KeyboardUi(private val context: Context, private val callback: (String) ->
             })
         })
     }
-    private class ClipboardCell(row: View,val label: TextView,val delete: TextView,val preview: ImageView,val pin: TextView): androidx.recyclerview.widget.RecyclerView.ViewHolder(row)
+    private class ClipboardCell(row: View,val label: TextView,val delete: TextView,val preview: ImageView,val pin: TextView): RecyclerView.ViewHolder(row)
 }

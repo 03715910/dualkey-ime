@@ -257,20 +257,80 @@ class DeviceInputTest {
             await("clipboard text saved") { app.clipboard.current().any { it.text==sample } }
             hold(rect("貼り付け"))
             clickLabel("履歴を固定")
+            await("clipboard item pinned") { app.clipboard.current().singleOrNull { it.text==sample }?.pinned==true }
+            copy("先にコピーした通常の文")
+            await("earlier ordinary copy saved") { app.clipboard.current().size==2 }
+            copy("最後にコピーした通常の文")
+            await("newest ordinary copy displayed first") {
+                findNode { it.isVisibleToUser && it.contentDescription=="履歴 1：最後にコピーした通常の文" }!=null &&
+                    findNode { it.isVisibleToUser && it.contentDescription=="履歴 2：先にコピーした通常の文" }!=null
+            }
+            assertNull(findNode { it.isVisibleToUser && it.text?.toString()==sample })
             fun fixedStatusVisible() = findNode {
-                it.text?.toString()=="固定済み" && it.isSelected && it.contentDescription=="固定を解除"
+                it.isVisibleToUser && it.text?.toString()=="固定済み" && it.isSelected && it.contentDescription=="固定を解除"
             }!=null
-            await("pinned row is marked") { fixedStatusVisible() }
+            val page=rect("貼り付け履歴のページ")
+            val left=page.left+page.width()/5
+            val right=page.right-page.width()/5
+            val y=page.centerY()
+            shell("input swipe $right $y $left $y 260")
+            await("left swipe shows the pinned page") { fixedStatusVisible() }
+            shell("input swipe $left $y $right $y 260")
+            await("right swipe returns to recent copies") {
+                findNode { it.isVisibleToUser && it.text?.toString()=="最後にコピーした通常の文" }!=null &&
+                    findNode { it.contentDescription=="最近のコピーを表示" && it.isSelected }!=null
+            }
+            clickLabel("固定済みを表示")
+            await("pinned tab opens") { fixedStatusVisible() }
+            copy("固定ページを見ている間のコピー")
+            await("new copy stored while viewing pinned history") { app.clipboard.current().size==4 }
+            await("clipboard refresh keeps the pinned page") { fixedStatusVisible() }
             clickLabel("閉じる")
             hold(rect("貼り付け"))
-            await("pinned status shown when history is reopened") { fixedStatusVisible() }
+            await("reopening starts on recent copies") {
+                findNode { it.isVisibleToUser && it.contentDescription=="履歴 1：固定ページを見ている間のコピー" }!=null
+            }
+            clickLabel("固定済みを表示")
+            await("pinned state survives reopening") { fixedStatusVisible() }
             captureHardware("clipboard-pinned")
             clickLabel("固定を解除")
+            await("pinned page is now empty") { findNode { it.isVisibleToUser && it.text?.toString()=="固定済みの項目はありません" }!=null }
+            clickLabel("最近のコピーを表示")
             await("regular row is restored") {
                 findNode { it.contentDescription=="履歴を固定" && it.text?.toString()=="固定" && !it.isSelected }!=null
             }
             assertFalse(app.clipboard.current().single { it.text==sample }.pinned)
         } finally { runBlocking { app.settings.set(Prefs.clipboardHistory,false) } }
+    }
+    @Test fun inlineCandidatesScrollAndRemainTappableWithoutScrollbar() {
+        main {
+            val keyboard=io.github.user03715910.dualkey.ime.KeyboardUi(activity,{},{})
+            val scroll=keyboard.root.findViewById<android.widget.HorizontalScrollView>(R.id.candidate_scroll)
+            assertFalse(scroll.isHorizontalScrollBarEnabled)
+        }
+        letters("KOU")
+        val scrollClass=android.widget.HorizontalScrollView::class.java.name
+        fun stripNode()=findNode { it.className==scrollClass && it.isVisibleToUser && it.isScrollable }
+        fun visibleLabels(): List<Pair<String,Rect>> {
+            val strip=stripNode() ?: return emptyList()
+            val bounds=Rect().also(strip::getBoundsInScreen)
+            val row=strip.getChild(0) ?: return emptyList()
+            return (0 until row.childCount).mapNotNull { index ->
+                val child=row.getChild(index) ?: return@mapNotNull null
+                val text=child.text?.toString() ?: return@mapNotNull null
+                val rect=Rect().also(child::getBoundsInScreen)
+                if (child.isVisibleToUser && bounds.contains(rect) && !rect.isEmpty) text to rect else null
+            }
+        }
+        await("candidate strip can scroll") { stripNode()!=null && visibleLabels().isNotEmpty() }
+        val initiallyVisible=visibleLabels().map { it.first }.toSet()
+        val strip=Rect().also { stripNode()!!.getBoundsInScreen(it) }
+        val y=strip.centerY()
+        shell("input swipe ${strip.right-12} $y ${strip.left+12} $y 350")
+        await("swipe reveals additional conversions") { visibleLabels().any { it.first !in initiallyVisible && it.first!="こう" } }
+        val target=visibleLabels().first { it.first !in initiallyVisible && it.first!="こう" }
+        touch(target.second)
+        await("candidate is committed by tapping the scrolled strip") { inputText()==target.first }
     }
     @Test fun japaneseQwertyAndEnglishFlickUseIndependentSavedLayouts() {
         val app=instrumentation.targetContext.applicationContext as DualKeyApp
@@ -556,6 +616,7 @@ class DeviceInputTest {
         assertEquals("Opening history must not resurrect the system's current clip",listOf(fixed),app.clipboard.current())
         assertTrue(findNode { it.text?.toString()=="全削除" }?.isEnabled==false)
         captureHardware("clipboard-history")
+        clickLabel("固定済みを表示")
         clickLabel("履歴 1：二つ目の文章")
         assertEquals("一つ目の文章二つ目の文章",inputText())
     }

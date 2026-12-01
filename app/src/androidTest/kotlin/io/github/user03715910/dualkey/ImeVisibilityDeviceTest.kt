@@ -200,6 +200,7 @@ class ImeVisibilityDeviceTest {
             assertTrue("The pinned image must remain available on disk",pinned.media.file.isFile)
             keyboardAction("閉じる")
             keyboardAction("貼り付け",AccessibilityNodeInfo.ACTION_LONG_CLICK)
+            keyboardAction("固定済みを表示")
             keyboardAction("画像 · JPEG")
             await("pinned JPEG received from history") { mediaResult().contains("image/jpeg; match=true") }
         } finally {

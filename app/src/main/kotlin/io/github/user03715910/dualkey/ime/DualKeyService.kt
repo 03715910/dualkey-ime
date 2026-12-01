@@ -1391,7 +1391,7 @@ class DualKeyService : InputMethodService() {
         }
     }
 
-    private fun clipboardHistory() {
+    private fun clipboardHistory(startOnRecent: Boolean=false) {
         if (!clipboardEligible()) {
             if (clipboardShowing) ui?.hideTranslation()
             clipboardShowing=false
@@ -1435,7 +1435,8 @@ class DualKeyService : InputMethodService() {
                     val bitmap=app.clipboardMedia.thumbnail(entry.media)
                     if (view.tag==entry && clipboardEligible()) view.setImageBitmap(bitmap)
                 }
-            })
+            },
+            startOnRecent=startOnRecent)
     }
     private fun moveCursor(step: Int) {
         invalidateTranslation()
@@ -1473,7 +1474,7 @@ class DualKeyService : InputMethodService() {
         when (key) {
             "expand_candidates" -> moreCandidates(true)
             "paste" -> pasteClipboard()
-            "clipboard_history" -> { app.clipboard.prune(); captureClipboard(); refreshClipboardPreview(); refreshScreenshot(); clipboardHistory() }
+            "clipboard_history" -> { app.clipboard.prune(); captureClipboard(); refreshClipboardPreview(); refreshScreenshot(); clipboardHistory(startOnRecent=true) }
             "symbol_catalog" -> {
                 invalidateTranslation(keepSymbols=true)
                 val editorSession=session
