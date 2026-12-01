@@ -3,7 +3,8 @@ package io.github.user03715910.dualkey.data
 import android.content.Context
 import android.content.ContentUris
 import android.net.Uri
-import android.util.AtomicFile
+import android.util.Log
+import androidx.core.util.AtomicFile
 import io.github.dualkey.core.ClipboardPrivacy
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -13,8 +14,11 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 import java.io.File
+import java.io.FileNotFoundException
+import java.io.IOException
 
 data class ClipboardEntry(val text: String,val time: Long,val pinned: Boolean=false)
 
@@ -31,15 +35,18 @@ class ClipboardHistoryStore(context: Context,private val scope: CoroutineScope,p
     }.getOrDefault(emptyList()))
     internal val screenshotState=screenshots.asStateFlow()
     private val file=AtomicFile(File(context.noBackupFilesDir,"clipboard-history.json"))
+    private val stagedFile=File(file.baseFile.path+".new")
     private val mutex=Mutex()
     private val loaded=CompletableDeferred<Unit>()
+    private var historyRead=false
+    private var appliedClearEpoch=0L
     private val snapshot=MutableStateFlow<List<ClipboardEntry>>(emptyList())
     val state=snapshot.asStateFlow()
     private val clears=MutableStateFlow(0L)
     val clearEvents=clears.asStateFlow()
-    fun current(): List<ClipboardEntry> = if (!settings.state.value.clipboardHistory) emptyList() else snapshot.value
-        .filter { it.pinned || System.currentTimeMillis()-it.time in 0..86_400_000L }
-    fun prune() { scope.launch(Dispatchers.IO) { loaded.await(); mutex.withLock { snapshot.value=current(); runCatching { persist() } } } }
+    fun current(): List<ClipboardEntry> =
+        if (settings.state.value.clipboardHistory) unexpired(snapshot.value,System.currentTimeMillis()) else emptyList()
+    fun prune() { updateHistory { unexpired(it,System.currentTimeMillis()) } }
     @Volatile private var epoch=0L
     @Volatile internal var clearedThrough=0L
         private set
@@ -48,24 +55,48 @@ class ClipboardHistoryStore(context: Context,private val scope: CoroutineScope,p
             try {
                 settings.awaitLoaded()
                 mutex.withLock {
-                    if (settings.state.value.clipboardHistory && file.baseFile.isFile) {
-                        require(file.baseFile.length()<=2_000_000)
-                        val array=file.openRead().bufferedReader().use { JSONArray(it.readText()) }
-                        snapshot.value=(0 until minOf(array.length(),120)).map { i -> array.getJSONObject(i).let { ClipboardEntry(it.getString("text"),it.getLong("time"),it.optBoolean("pinned")) } }
-                            .filter { ClipboardPrivacy.retain(it.text,false) && (it.pinned || System.currentTimeMillis()-it.time in 0..86_400_000L) }
-                            .distinctBy { it.text }
-                    }
-                    persist()
+                    if (settings.state.value.clipboardHistory) readHistory()
                 }
-            } catch (e: CancellationException) { throw e } catch (_: Exception) { snapshot.value=emptyList(); file.delete() }
-            finally { loaded.complete(Unit) }
+            } finally { loaded.complete(Unit) }
         }
         scope.launch {
             settings.awaitLoaded(); loaded.await()
-            settings.state.map { it.clipboardHistory to it.clipboardLimit }.distinctUntilChanged().collect { (enabled,limit) ->
-                if (!enabled) clear() else scope.launch(Dispatchers.IO) { mutex.withLock { snapshot.value=limitEntries(snapshot.value,limit); runCatching { persist() } } }
-            }
+            settings.state.map { Triple(it.preferencesReadable,it.clipboardHistory,it.clipboardLimit) }
+                .distinctUntilChanged().collect { (readable,enabled,_) ->
+                    if (!readable) return@collect
+                    if (!enabled) clear() else updateHistory { limitEntries(it,settings.state.value.clipboardLimit) }
+                }
         }
+    }
+
+    // Guarded by mutex. A failed read leaves the original file available for a later retry.
+    private fun readHistory(): Boolean {
+        if (historyRead) return true
+        val array=try {
+            file.openRead().use { input ->
+                if (input.channel.size()>2_000_000) return false
+                JSONArray(input.bufferedReader().readText())
+            }
+        } catch (_: FileNotFoundException) {
+            if (file.baseFile.exists()) return false
+            JSONArray()
+        } catch (_: IOException) {
+            return false
+        } catch (_: JSONException) {
+            return false
+        }
+        val entries=(0 until minOf(array.length(),120)).mapNotNull { index ->
+            val item=array.optJSONObject(index) ?: return@mapNotNull null
+            val text=item.opt("text") as? String ?: return@mapNotNull null
+            val time=item.optLong("time",0L)
+            if (time<=0L || !ClipboardPrivacy.retain(text,false)) return@mapNotNull null
+            ClipboardEntry(text,time,item.optBoolean("pinned"))
+        }
+        val restored=unexpired(entries,System.currentTimeMillis()).distinctBy { it.text }
+        if (restored.size<array.length()) persistHistory(restored)
+        snapshot.value=restored
+        historyRead=true
+        return true
     }
     // Store only MediaStore references. Thumbnail and paste bytes are read on demand.
     @Synchronized internal fun rememberScreenshots(found: List<RecentScreenshot>) {
@@ -98,47 +129,84 @@ class ClipboardHistoryStore(context: Context,private val scope: CoroutineScope,p
         screenshots.value=entries
     }
 
-    private fun persist() {
-        if (!settings.state.value.clipboardHistory || snapshot.value.isEmpty()) { file.delete(); return }
-        val array=JSONArray(); snapshot.value.forEach { array.put(JSONObject().put("text",it.text).put("time",it.time).put("pinned",it.pinned)) }
-        val output=file.startWrite()
-        try { output.write(array.toString().toByteArray(Charsets.UTF_8)); file.finishWrite(output) }
-        catch (e: Exception) { file.failWrite(output); throw e }
+    private fun persistHistory(entries: List<ClipboardEntry>): Boolean {
+        val array=JSONArray()
+        entries.forEach { array.put(JSONObject().put("text",it.text).put("time",it.time).put("pinned",it.pinned)) }
+        return try {
+            val output=file.startWrite()
+            try {
+                output.write(array.toString().toByteArray(Charsets.UTF_8))
+                // AtomicFile logs sync failures internally. Detect them before replacing the old file.
+                output.fd.sync()
+                file.finishWrite(output)
+            } catch (e: IOException) {
+                file.failWrite(output)
+                throw e
+            }
+            // AndroidX leaves the staging file in place if the rename fails.
+            if (stagedFile.exists()) throw IOException("Could not commit clipboard history")
+            true
+        } catch (_: IOException) {
+            Log.w("ClipboardHistoryStore","Could not save clipboard history")
+            false
+        }
     }
-    fun add(text: String,sensitive: Boolean) {
-        if (!settings.state.value.clipboardHistory || !ClipboardPrivacy.retain(text,sensitive)) return
+
+    private fun updateHistory(change: (List<ClipboardEntry>)->List<ClipboardEntry>): Job {
         val generation=epoch
-        scope.launch(Dispatchers.IO) { loaded.await(); mutex.withLock {
-            if (generation!=epoch || !settings.state.value.clipboardHistory) return@withLock
-            val now=System.currentTimeMillis()
-            if (snapshot.value.any { it.text==text && it.pinned }) return@withLock
-            snapshot.value=limitEntries(listOf(ClipboardEntry(text,now))+snapshot.value.filter { it.text!=text && (it.pinned || now-it.time in 0..86_400_000L) },settings.state.value.clipboardLimit)
-            try { persist() } catch (_: Exception) { snapshot.value=emptyList(); file.delete() }
-        } }
+        return scope.launch(Dispatchers.IO) {
+            loaded.await()
+            mutex.withLock {
+                if (generation!=epoch || !settings.state.value.clipboardHistory) return@withLock
+                applyPendingClear()
+                if (generation!=epoch || !readHistory()) return@withLock
+                val previous=snapshot.value
+                val updated=change(previous)
+                if (updated!=previous && persistHistory(updated)) snapshot.value=updated
+            }
+        }
     }
+
+    fun add(text: String,sensitive: Boolean): Job? {
+        if (!settings.state.value.clipboardHistory || !ClipboardPrivacy.retain(text,sensitive)) return null
+        return updateHistory { entries ->
+            if (entries.any { it.text==text && it.pinned }) return@updateHistory entries
+            val now=System.currentTimeMillis()
+            val recent=unexpired(entries,now).filterNot { it.text==text }
+            limitEntries(listOf(ClipboardEntry(text,now))+recent,settings.state.value.clipboardLimit)
+        }
+    }
+    private fun unexpired(entries: List<ClipboardEntry>,now: Long) =
+        entries.filter { it.pinned || now-it.time in 0..86_400_000L }
+
     private fun limitEntries(entries: List<ClipboardEntry>,limit: Int) =
         entries.filter { it.pinned } + entries.filterNot { it.pinned }.take(limit)
 
     fun togglePin(entry: ClipboardEntry) {
-        scope.launch(Dispatchers.IO) { loaded.await(); mutex.withLock {
-            val entries=snapshot.value
-            if (!settings.state.value.clipboardHistory || entry !in entries ||
-                (!entry.pinned && entries.count { it.pinned }>=20)) return@withLock
-            snapshot.value=limitEntries(entries.map {
+        updateHistory { entries ->
+            if (entry !in entries ||
+                (!entry.pinned && entries.count { it.pinned }>=20)) return@updateHistory entries
+            limitEntries(entries.map {
                 if (it==entry) it.copy(pinned=!it.pinned,time=System.currentTimeMillis()) else it
             },settings.state.value.clipboardLimit)
-            runCatching { persist() }
-        } }
+        }
+    }
+    fun remove(entry: ClipboardEntry) { updateHistory { entries -> entries.filterNot { it==entry } } }
+
+    private fun applyPendingClear() {
+        val generation=epoch
+        if (appliedClearEpoch==generation) return
+        file.delete()
+        snapshot.value=emptyList()
+        historyRead=true
+        appliedClearEpoch=generation
     }
 
-    fun remove(entry: ClipboardEntry) { scope.launch(Dispatchers.IO) { loaded.await(); mutex.withLock {
-        snapshot.value=snapshot.value.filterNot { it==entry }; runCatching { persist() }
-    } } }
-    fun clear() {
+    @Synchronized fun clear() {
         if (settings.state.value.clipboardHistory) clearedThrough=System.currentTimeMillis()
         clearScreenshots()
         epoch++
         clears.value=epoch
-        scope.launch(Dispatchers.IO) { loaded.await(); mutex.withLock { snapshot.value=emptyList(); file.delete() } }
+        scope.launch(Dispatchers.IO) { loaded.await(); mutex.withLock { applyPendingClear() } }
     }
 }

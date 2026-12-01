@@ -177,7 +177,7 @@ class DualKeyService : InputMethodService() {
             mediaHistory=app.clipboardMedia.restoreHistory()
             mediaHistory.forEach(::watchMediaExpiry)
             app.settings.state.collect {
-            if (!it.clipboardHistory) clearMediaHistory()
+            if (it.preferencesReadable && !it.clipboardHistory) clearMediaHistory()
             if (it.clipboardHistory && !clipboardHistoryWasEnabled) {
                 previewTimestamp=-1L
                 captureClipboard()

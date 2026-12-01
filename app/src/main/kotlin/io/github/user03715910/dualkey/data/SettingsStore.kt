@@ -56,7 +56,7 @@ object Prefs {
     val clipboardLimit = intPreferencesKey("clipboard_history_limit")
 }
 
-data class Settings(val p: Preferences = emptyPreferences()) {
+data class Settings(val p: Preferences = emptyPreferences(),val preferencesReadable: Boolean = true) {
     val initialEnglish get() = p[Prefs.initialEnglish] ?: false
     val japaneseQwerty get() = p[Prefs.japaneseLayout]=="QWERTY"
     val englishFlick get() = p[Prefs.englishLayout]=="FLICK"
@@ -106,8 +106,10 @@ class SettingsStore(private val context: Context, scope: CoroutineScope) {
     private val snapshot=MutableStateFlow(Settings())
     val state: StateFlow<Settings> = snapshot.asStateFlow()
     init { scope.launch {
-        context.store.data.catch { e -> if (e is java.io.IOException) emit(emptyPreferences()) else throw e }.collect {
-            snapshot.value=Settings(it); ready.complete(Unit)
+        context.store.data.map { Settings(it) }.catch { e ->
+            if (e is java.io.IOException) emit(Settings(preferencesReadable=false)) else throw e
+        }.collect {
+            snapshot.value=it; ready.complete(Unit)
         }
     } }
     suspend fun awaitLoaded() { ready.await() }
