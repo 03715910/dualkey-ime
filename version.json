@@ -1,16 +1,18 @@
 {
   "packageName": "io.github.user03715910.dualkey",
-  "versionCode": 51,
-  "versionName": "0.1.48",
+  "versionCode": 52,
+  "versionName": "0.1.49",
   "releaseDate": "2026-12-01",
-  "apkUrl": "https://github.com/03715910/dualkey-ime/releases/download/v0.1.48/DualKeyIME-0.1.48.apk",
+  "apkUrl": "https://github.com/03715910/dualkey-ime/releases/download/v0.1.49/DualKeyIME-0.1.49.apk",
   "websiteUrl": "https://03715910.github.io/dualkey-ime/",
-  "sha256": "db4b5b11298bba721765fdd4e6cea6cd2f23b0ecd7c3c73f1c456e001d07dd9a",
+  "sha256": "5ae1b2810ab55a39807819bc9d4a49f52158ee65686b2b775715d2c03cb8afb1",
   "sizeBytes": 102360156,
   "minSdk": 26,
   "required": false,
   "releaseNotes": [
-    "貼り付け履歴を「最近のコピー」と「固定済み」に分け、横スワイプやタブで切り替えられるようにしました。",
-    "横並びの変換候補からスクロールバーを取り除き、横にスワイプしたあとも候補をタップしやすくしました。"
+    "長い文章で自然な漢字交じりの全文候補が上位に出やすくなるよう、日本語変換の順位を調整しました。",
+    "「〔先頭〕」付きの候補を選ぶと、その部分を保持しながら残りを続けて変換できます。画面キーボードと物理キーボードで使えます。",
+    "最後に確定した候補を学習し、選択頻度と直前の文脈による順位補正の重複を抑えました。",
+    "画面下端の小さい入力欄と、物理キーボードの変換候補一覧が重ならないように配置を調整しました。"
   ]
 }

@@ -1,6 +1,24 @@
 [
   {
     "packageName": "io.github.user03715910.dualkey",
+    "versionCode": 52,
+    "versionName": "0.1.49",
+    "releaseDate": "2026-12-01",
+    "apkUrl": "https://github.com/03715910/dualkey-ime/releases/download/v0.1.49/DualKeyIME-0.1.49.apk",
+    "websiteUrl": "https://03715910.github.io/dualkey-ime/",
+    "sha256": "5ae1b2810ab55a39807819bc9d4a49f52158ee65686b2b775715d2c03cb8afb1",
+    "sizeBytes": 102360156,
+    "minSdk": 26,
+    "required": false,
+    "releaseNotes": [
+      "長い文章で自然な漢字交じりの全文候補が上位に出やすくなるよう、日本語変換の順位を調整しました。",
+      "「〔先頭〕」付きの候補を選ぶと、その部分を保持しながら残りを続けて変換できます。画面キーボードと物理キーボードで使えます。",
+      "最後に確定した候補を学習し、選択頻度と直前の文脈による順位補正の重複を抑えました。",
+      "画面下端の小さい入力欄と、物理キーボードの変換候補一覧が重ならないように配置を調整しました。"
+    ]
+  },
+  {
+    "packageName": "io.github.user03715910.dualkey",
     "versionCode": 51,
     "versionName": "0.1.48",
     "releaseDate": "2026-12-01",
