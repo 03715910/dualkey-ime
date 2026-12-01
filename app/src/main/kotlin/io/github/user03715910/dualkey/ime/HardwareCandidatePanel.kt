@@ -124,8 +124,10 @@ internal class HardwareCandidatePanel(
             maxOf(rect.top-safe.top,safe.bottom-rect.bottom)>=minHeight+gap
         val cursor=geometry?.caret?.takeIf(::roomAround)
         val field=geometry?.editor?.takeIf(::roomAround)
-        // Keep the line being edited clear, even inside a tall desktop text field.
-        val avoid=cursor ?: field
+        // Keep compact fields fully visible. In a tall editor place the panel
+        // beside the line being edited, so it still follows the caret.
+        val compactField=field?.takeIf { it.height() <= rowHeight * 3 }
+        val avoid=compactField ?: cursor ?: field
         val above=if (avoid!=null) avoid.top-gap-safe.top else 0
         val below=if (avoid!=null) safe.bottom-avoid.bottom-gap else safe.height()
         val bodyHeight=values.size.coerceIn(1,7)*rowHeight
@@ -215,7 +217,7 @@ internal class HardwareCandidatePanel(
                 }).apply {
                     val candidate=getItem(position)
                     tag=candidate
-                    text=candidate.text
+                    text=candidate.displayText
                     contentDescription="物理候補：$text"
                     setTextColor(ink(current.dark))
                     highlightRow(this,position)

@@ -33,7 +33,9 @@ class DualKeyService : InputMethodService() {
     private data class CandidateQuery(val reading: String, val alternateReading: String?, val prediction: Boolean, val limit: Int,
         val dictionary: Map<String, List<String>>, val engine: ConversionEngine, val learning: LearningSnapshot,
         val semantic: JapaneseLexicon?,val symbols: Map<String,List<String>>,val context: Candidate?,
-        val expressions: ExpressionCandidates,val emoji: Boolean,val face: Boolean)
+        val expressions: ExpressionCandidates,val emoji: Boolean,val face: Boolean,
+        val includeLeading: Boolean, val previousRight: Int)
+    private var conversionSession: ConversionSession? = null
     private var candidateQuery: CandidateQuery? = null
     private var candidateJob: Job? = null
     private var candidateLoading=false
@@ -538,27 +540,45 @@ class DualKeyService : InputMethodService() {
         hardwareCandidates=false; hardwareComposition=false; closeHardwarePanel(true); hardwarePanel.clearCursor()
         committedTail=null; continuationCandidates=false
         candidateJob?.cancel(); candidateQuery=null; candidateLoading=false; requestedReading=""; requestedLimit=0
-        invalidateTranslation(); resetVariant(); composer.clear(); englishWord=""; candidates=emptyList(); candidateRecords=emptyList(); candidateLists=CandidateLists(); selected=-1; converting=false
+        invalidateTranslation(); resetVariant(); composer.clear(); englishWord=""; candidates=emptyList(); candidateRecords=emptyList(); candidateLists=CandidateLists(); resetConversion()
         ui?.googleComposition(null)
         ui?.candidates(CandidateLists(),-1,{})
     }
-    private fun resetConversion() { selected=-1; converting=false; hardwareCandidates=false }
+    private fun resetConversion() { selected=-1; converting=false; hardwareCandidates=false; conversionSession=null }
+
+    private fun refreshConversionStep(preferred: Candidate? = null) {
+        selected=-1
+        refreshCandidates()
+        val restored=preferred?.let { choice -> candidateRecords.indexOfFirst { it.text==choice.text && it.leading==choice.leading } } ?: -1
+        selected=if (restored>=0) restored else if (candidateRecords.isNotEmpty()) 0 else -1
+        syncComposition()
+    }
+
+    private fun cancelConversionStep() {
+        val choice=conversionSession?.undo()
+        if (choice!=null) refreshConversionStep(choice)
+        else { resetConversion(); syncComposition() }
+    }
     private fun refreshCandidates() {
         if (reconversion!=null) { showCandidates(); return }
         continuationCandidates=false
         if (japaneseConversionAllowed && !english && !composer.isEmpty &&
             (converting || settings.japanesePrediction && (!hardwareComposition || hardwarePredictionOpen))) {
-            if (requestedReading!=composer.reading) { requestedReading=composer.reading; requestedLimit=maxOf(64,settings.candidateCount) }
-            val query=CandidateQuery(composer.reading,if (converting) composer.alternateReading else null,
+            val reading=conversionSession?.remainingReading ?: composer.reading
+            val accepted=conversionSession?.lastAccepted
+            if (requestedReading!=reading) { requestedReading=reading; requestedLimit=maxOf(64,settings.candidateCount) }
+            val query=CandidateQuery(reading,if (converting && accepted==null) composer.alternateReading else null,
                 !converting && predictionsAllowed && settings.japanesePrediction,
                 maxOf(settings.candidateCount,requestedLimit),settings.dictionary,conversion,
                 if (app.settings.isLoaded && settings.learningEnabled && learningAllowed) app.learning.state.value else LearningSnapshot(),
                 app.semanticDictionary.lexicon.value,app.symbols.entries.value,
-                committedTail?.takeIf { contextAllowed }?.word,
-                app.expressions.entries.value,settings.emojiPrediction,settings.facePrediction)
+                (accepted ?: committedTail?.word).takeIf { contextAllowed },
+                app.expressions.entries.value,settings.emojiPrediction,settings.facePrediction,
+                converting,accepted?.evidence?.rightPos ?: 0)
             if (candidateQuery!=query || (converting && candidateLoading)) {
                 val retain=candidateQuery?.let { it.reading==query.reading && it.alternateReading==query.alternateReading &&
-                    it.prediction==query.prediction }==true
+                    it.prediction==query.prediction && it.includeLeading==query.includeLeading &&
+                    it.previousRight==query.previousRight }==true
                 candidateJob?.cancel(); candidateQuery=query; candidateLoading=false
                 if (converting && query.limit<=100) {
                     // Space/Enter stays ordered even when pressed immediately after typing.
@@ -593,12 +613,13 @@ class DualKeyService : InputMethodService() {
         showCandidates()
     }
     private fun personalized(query: CandidateQuery): CandidateLists {
-        fun generate(reading: String) = JapaneseCandidates.generate(
+        fun generate(reading: String, includeLeading: Boolean) = JapaneseCandidates.generate(
             reading, query.prediction, query.limit, query.engine, query.learning.entries, query.learning.continuations,
             query.semantic, query.symbols, query.expressions, query.emoji, query.face, query.context,
+            includeLeading=includeLeading,previousRight=query.previousRight,
         )
-        val primary=generate(query.reading)
-        val alternative=query.alternateReading?.let(::generate) ?: return primary
+        val primary=generate(query.reading,query.includeLeading)
+        val alternative=query.alternateReading?.let { generate(it,false) } ?: return primary
         fun combine(base: List<Candidate>) = mergeCandidates(
             base.take(3)+alternative.exact.take(3)+base.drop(3)+alternative.exact.drop(3)
         ).take(query.limit)
@@ -614,10 +635,10 @@ class DualKeyService : InputMethodService() {
         val mode=if (converting || hardwareCandidates && !continuationCandidates) hardwareMode else CandidateMode.ALL
         val values=mode.candidates(lists)
         if (values===candidateRecords) return
-        val chosen=candidateRecords.getOrNull(selected)?.text
+        val chosen=candidateRecords.getOrNull(selected)
         candidateRecords=values
         candidates=values.map { it.text }
-        if (chosen!=null) selected=candidates.indexOf(chosen)
+        if (chosen!=null) selected=values.indexOfFirst { it.text==chosen.text && it.leading==chosen.leading }
     }
     private fun showCandidates() {
         if (!hardwareCandidates && !converting) hardwareMode=CandidateMode.ALL
@@ -625,11 +646,11 @@ class DualKeyService : InputMethodService() {
         if (selected >= candidates.size) selected=-1
         val canExpand=candidateQuery?.let { it.limit<10000 && candidates.size>=it.limit }==true
         ui?.googleComposition(variant?.takeIf { it.googlePowered }?.text)
-        val reading=reconversion?.text ?: if (english) englishWord else composer.reading
+        val reading=reconversion?.text ?: if (english) englishWord else conversionSession?.remainingReading ?: composer.reading
         val shown=candidateLists
         val editorSession=session
-        val inlineSelection=if (candidateRecords===shown.all) selected else candidates.getOrNull(selected)?.let { text ->
-            shown.all.indexOfFirst { it.text==text }
+        val inlineSelection=if (candidateRecords===shown.all) selected else candidateRecords.getOrNull(selected)?.let { choice ->
+            shown.all.indexOfFirst { it.text==choice.text && it.leading==choice.leading }
         } ?: -1
         ui?.candidates(shown,inlineSelection,{ candidate ->
             if (session==editorSession && candidateLists===shown) commitCandidate(candidate)
@@ -733,7 +754,11 @@ class DualKeyService : InputMethodService() {
         }
         refreshCandidates()
     }
-    private fun displayedComposition() = variant?.text ?: if (converting && selected in candidates.indices) candidates[selected] else composer.text
+    private fun displayedComposition(): String {
+        variant?.let { return it.text }
+        val choice=if (converting) candidateRecords.getOrNull(selected) else null
+        return conversionSession?.preview(choice) ?: choice?.text ?: composer.text
+    }
     private fun cursorPosition(): Int? = runCatching {
         val connection=currentInputConnection ?: return@runCatching null
         if (Build.VERSION.SDK_INT>=31) {
@@ -752,7 +777,8 @@ class DualKeyService : InputMethodService() {
         tail.position!=null && position!=null && position==tail.position+composing.length &&
             connection.getTextBeforeCursor(suffix.length,0)?.toString()==suffix
     }.getOrDefault(false)
-    private fun confirmed(candidate: Candidate,previous: CommittedTail?,learn: Boolean) {
+    private fun confirmed(candidate: Candidate,previous: CommittedTail?,learn: Boolean,
+        choices: List<Candidate> = listOf(candidate)) {
         if (learn && learningAllowed && settings.learningEnabled && !sensitive && !numeric && !english) {
             val generation=app.learning.generation
             val engine=conversion as? DictionaryConversionEngine
@@ -772,11 +798,17 @@ class DualKeyService : InputMethodService() {
                         word.text in SemanticConversion.equivalents(semantic,word.reading,word.reading) ||
                         PhrasePrediction.candidates(word.reading,false).any { it.text == word.text }) listOf(word) else emptyList()
                 }
-                val parts=units(candidate)
-                val before=previous?.let { units(it.word).lastOrNull() }
+                val groups=choices.map(::units)
+                var before=previous?.let { units(it.word).lastOrNull() }
                 if (generation==app.learning.generation && settings.learningEnabled) {
-                    parts.forEach { app.learning.record(it.reading,it.text,generation) }
-                    (listOfNotNull(before)+parts).zipWithNext().forEach { (a,b) -> app.learning.recordContinuation(a.text,b.reading,b.text,generation) }
+                    for (group in groups) {
+                        for (word in group) {
+                            app.learning.record(word.reading,word.text,generation)
+                            before?.let { app.learning.recordContinuation(it.text,word.reading,word.text,generation) }
+                            before=word
+                        }
+                        if (group.isEmpty()) before=null
+                    }
                 }
             }
         }
@@ -803,12 +835,17 @@ class DualKeyService : InputMethodService() {
         rotationComposition=null; composingEnd=null
         hardwareCandidates=false
         if (!composer.isEmpty) {
-            val candidate=variant?.let { Candidate(it.text,it.reading) } ?:
-                if (converting && selected in candidateRecords.indices) candidateRecords[selected] else Candidate(composer.reading,composer.reading)
+            val choice=if (converting) candidateRecords.getOrNull(selected) else null
+            val stage=conversionSession
+            val candidate=variant?.let { Candidate(it.text,it.reading) } ?: when {
+                stage?.hasAcceptedParts==true || choice?.leading!=null -> Candidate(displayedComposition(),composer.reading)
+                else -> choice ?: Candidate(composer.reading,composer.reading)
+            }
+            val learned=stage?.accepted.orEmpty()+listOfNotNull(choice?.takeIf { it.leading==null })
             val previous=committedTail?.takeIf { validTail(it,displayedComposition()) }
             if (commitCandidateText(candidate.text,placeInsidePair && variant==null && converting && selected in candidateRecords.indices)) {
                 if (variant?.googlePowered==true) committedTail=null
-                else confirmed(candidate,previous,learn && variant==null && converting && selected in candidateRecords.indices)
+                else confirmed(candidate,previous,learn && variant==null && learned.isNotEmpty(),learned)
             }
         }
         resetVariant(); composer.clear(); resetConversion(); refreshCandidates()
@@ -819,6 +856,14 @@ class DualKeyService : InputMethodService() {
     private fun commitCandidate(candidate: Candidate) {
         if (!hasEditor()) return
         reconversion?.let { request -> commitReconversion(request,candidate.text); return }
+        val stage=conversionSession
+        if (candidate.leading!=null) {
+            if (stage?.accept(candidate)==true) {
+                invalidateTranslation()
+                refreshConversionStep()
+            }
+            return
+        }
         compositionRestoreJob?.cancel(); compositionRestoreJob=null
         rotationComposition=null; composingEnd=null
         hardwareCandidates=false
@@ -837,7 +882,10 @@ class DualKeyService : InputMethodService() {
             commitCandidateText(candidate.text); englishWord=""
         } else {
             val previous=committedTail?.takeIf { validTail(it,composing) }
-            if (commitCandidateText(candidate.text)) confirmed(candidate,previous,true)
+            val result=if (stage?.hasAcceptedParts==true) Candidate(stage.preview(candidate),stage.originalReading) else candidate
+            if (commitCandidateText(result.text))
+                confirmed(result,previous,true,stage?.accepted.orEmpty()+candidate)
+            else if (stage?.hasAcceptedParts==true) { showCandidates(); return }
             composer.clear()
         }
         resetConversion(); refreshCandidates()
@@ -927,7 +975,9 @@ class DualKeyService : InputMethodService() {
         }
         if (!converting) {
             converting=true; hardwareMode=CandidateMode.ALL
-            refreshCandidates(); selected=0
+            conversionSession=ConversionSession(composer.reading)
+            refreshConversionStep()
+            return
         } else if (candidates.isNotEmpty()) selected=(selected+1)%candidates.size
         else if (hardwareMode!=CandidateMode.ALL) {
             hardwareMode=CandidateMode.ALL; setCandidateRecords(candidateLists)
@@ -955,6 +1005,7 @@ class DualKeyService : InputMethodService() {
         }
         if (continuationCandidates && selected in candidates.indices) { commitCandidate(selected); return }
         if (physical && hardwarePredictionOpen && selected in candidates.indices) { commitCandidate(selected); return }
+        if (converting && candidateRecords.getOrNull(selected)?.leading!=null) { commitCandidate(selected); return }
         if (!composer.isEmpty) { commitComposition(true); return }
         committedTail=null; finishEnglish(); refreshCandidates()
         val behavior=if (physical) settings.physicalEnter else settings.screenEnter
@@ -977,7 +1028,7 @@ class DualKeyService : InputMethodService() {
         invalidateTranslation()
         if (hardwarePredictionOpen) resetConversion()
         if (variant!=null) { resetVariant(); resetConversion(); syncComposition(); return }
-        if (converting) { resetConversion(); syncComposition(); return }
+        if (converting) { cancelConversionStep(); return }
         if (!composer.isEmpty) {
             composer.delete(); currentInputConnection?.setComposingText(composer.text,1)
             if (composer.isEmpty) { hardwareCandidates=false; currentInputConnection?.finishComposingText() }
@@ -1599,7 +1650,11 @@ class DualKeyService : InputMethodService() {
                 hardwareCandidates=false
                 if (composer.isEmpty && englishWord.isEmpty()) { committedTail=null; resetConversion(); refreshCandidates() }
                 else if (variant!=null) { resetVariant(); resetConversion(); syncComposition() }
-                else if (converting || closePrediction) { resetConversion(); syncComposition() }
+                else if (converting) {
+                    hardwareCandidates=conversionSession?.hasAcceptedParts==true
+                    cancelConversionStep()
+                }
+                else if (closePrediction) { resetConversion(); syncComposition() }
                 else { composer.clear(); englishWord=""; currentInputConnection?.setComposingText("",1); currentInputConnection?.finishComposingText(); refreshCandidates() }
             }
             keyCode in setOf(KeyEvent.KEYCODE_DPAD_LEFT,KeyEvent.KEYCODE_DPAD_RIGHT,KeyEvent.KEYCODE_DPAD_UP,KeyEvent.KEYCODE_DPAD_DOWN) -> {
@@ -1825,7 +1880,7 @@ class DualKeyService : InputMethodService() {
         invalidateTranslation()
         val reading=composer.reading
         if (reading.length>5000) { Toast.makeText(this,"表記切り替えは5,000文字までです。",Toast.LENGTH_SHORT).show(); return }
-        val japanese=if (converting) candidateRecords.getOrNull(selected)?.text ?: reading
+        val japanese=if (converting) displayedComposition()
             else conversion.candidates(reading,false,2).firstOrNull()?.text ?: reading
         val request=variant?.takeIf { it.reading==reading }?.next() ?: CompositionVariant.start(reading,japanese)
         variant=request; resetConversion(); syncComposition()

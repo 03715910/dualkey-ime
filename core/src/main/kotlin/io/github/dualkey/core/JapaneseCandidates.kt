@@ -14,13 +14,15 @@ object JapaneseCandidates {
         semantic: JapaneseLexicon? = null, symbols: Map<String, List<String>> = emptyMap(),
         expressions: ExpressionCandidates = ExpressionCandidates(), emoji: Boolean = true, face: Boolean = true,
         context: Candidate? = null, now: Long = System.currentTimeMillis(),
+        includeLeading: Boolean = false, previousRight: Int = 0,
     ): CandidateLists {
         val key = Personalization.normalizeComposition(reading)
         if (key.isEmpty()) return CandidateLists()
         val count = limit.coerceIn(2, 10000)
         val choices = history.asSequence().filter { it.reading.isNotEmpty() && key.contains(it.reading) }
             .groupBy { it.reading }.mapValues { (_, values) -> values.associateBy { it.text } }
-        val converted = if (engine is DictionaryConversionEngine) engine.search(key, prediction, count, choices, now, semantic)
+        val converted = if (engine is DictionaryConversionEngine)
+            engine.search(key, prediction, count, choices, now, semantic, includeLeading && !prediction, previousRight)
             else engine.candidates(key, prediction, count)
         val byReason = converted.groupBy { it.evidence?.reason }
         fun group(reason: CandidateReason) = byReason[reason].orEmpty()
@@ -170,7 +172,20 @@ object JapaneseCandidates {
             addAll(emotional.second)
             addAll(weak)
         })
-        val limited = all.take(count)
+        val partial = group(CandidateReason.LEADING)
+        val limited = if (partial.isEmpty()) all.take(count) else {
+            // The costs of leading ranges are not comparable to whole readings.
+            // Keep competitive full conversions ahead, then offer the heads
+            // before longer-margin, script-only or auxiliary-source candidates.
+            val bestCost = matched.firstOrNull()?.let(::rankCost)
+            val competitive = all.takeWhile {
+                it.text !in literalSurfaces && (it in trusted || bestCost != null &&
+                    it.evidence?.reason in setOf(CandidateReason.DICTIONARY_EXACT, CandidateReason.SEGMENTED) &&
+                    rankCost(it) <= bestCost + 800)
+            }.size
+            val insertion = if (matched.isEmpty() && trusted.isEmpty()) 0 else competitive.coerceIn(1, 5)
+            (all.take(insertion) + partial + all.drop(insertion)).take(count)
+        }
         val ranked = if (learnedPrefixes.isEmpty()) limited else {
             val learnedBySurface = learnedPrefixes.associateBy { it.text }
             // The same symbol can have a shorter dictionary reading. The

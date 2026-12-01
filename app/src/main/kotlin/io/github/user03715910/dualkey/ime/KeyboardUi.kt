@@ -318,7 +318,7 @@ class KeyboardUi(private val context: Context, private val callback: (String) ->
 
     fun candidates(lists: CandidateLists, selected: Int, select: (Candidate) -> Unit, canLoadMore: Boolean=false,
         loading: Boolean=false, reading: String = "") {
-        val values=lists.all.map { it.text }
+        val values=lists.all.map { it.displayText }
         val changed=values.take(3)!=previousCandidates.take(3)
         previousCandidates=values
         composingReading=reading
@@ -358,9 +358,9 @@ class KeyboardUi(private val context: Context, private val callback: (String) ->
     }
     private fun populateExpanded(lists: CandidateLists,selected: Int,select: (Candidate)->Unit,canLoadMore: Boolean,loading: Boolean) {
         val candidates=candidateMode.candidates(lists)
-        val selectedText=lists.all.getOrNull(selected)?.text
-        expandedScroll.submit(candidates.map { it.text },candidates.indexOfFirst { it.text==selectedText },ink,keyColor,{ index ->
-            candidateExpanded=false
+        val highlighted=lists.all.getOrNull(selected)
+        expandedScroll.submit(candidates.map { it.displayText },candidates.indexOfFirst { it==highlighted },ink,keyColor,{ index ->
+            if (candidates[index].leading==null) candidateExpanded=false
             updateBody()
             select(candidates[index])
         },canLoadMore && candidateMode==CandidateMode.ALL,loading) { callback("more_candidates") }

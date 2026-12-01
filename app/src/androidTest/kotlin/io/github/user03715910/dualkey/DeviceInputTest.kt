@@ -1731,6 +1731,86 @@ class DeviceInputTest {
         key(KeyEvent.KEYCODE_SPACE); await("今日は") { inputText()=="今日は" }
         key(KeyEvent.KEYCODE_ENTER); assertEquals("今日は",inputText())
     }
+    @Test fun hiddenHardwareLeadingConversionCanUndoTwiceThenCommitOnce() {
+        ImeControl.request(DisplayMode.HIDDEN)
+        await("IME hidden") { imeHeight()==0 }
+        letters("KYOUHAGAKKOUNIIKIMASU")
+        val original="きょうはがっこうにいきます"
+        assertEquals(original,inputText())
+        assertNull(hardwareNode("物理キーボードの候補一覧"))
+        key(KeyEvent.KEYCODE_SPACE)
+        await("full preview") { inputText()=="今日は学校に行きます" }
+        fun chooseHead(preview: String) {
+            for (attempt in 0 until 10) {
+                if (inputText()==preview) break
+                key(KeyEvent.KEYCODE_DPAD_DOWN)
+            }
+            assertEquals(preview,inputText())
+            key(KeyEvent.KEYCODE_ENTER)
+            main { assertEquals(0,android.view.inputmethod.BaseInputConnection.getComposingSpanStart(editor.text)) }
+        }
+        chooseHead("今日はがっこうにいきます")
+        chooseHead("今日は学校にいきます")
+        await("rest after two leading choices") { hardwareNode("物理候補：行きます")!=null }
+        key(KeyEvent.KEYCODE_ESCAPE)
+        await("second leading choice restored") { inputText()=="今日は学校にいきます" }
+        key(KeyEvent.KEYCODE_DEL)
+        await("first leading choice restored") { inputText()=="今日はがっこうにいきます" }
+        key(KeyEvent.KEYCODE_ESCAPE)
+        await("original restored") { inputText()==original && hardwareNode("物理キーボードの候補一覧")==null }
+
+        key(KeyEvent.KEYCODE_SPACE)
+        chooseHead("今日はがっこうにいきます")
+        chooseHead("今日は学校にいきます")
+        assertCandidateOnly()
+        key(KeyEvent.KEYCODE_ENTER)
+        await("only one full sentence committed") {
+            inputText()=="今日は学校に行きます" && hardwareNode("物理キーボードの候補一覧")==null
+        }
+        main { assertEquals(-1,android.view.inputmethod.BaseInputConnection.getComposingSpanStart(editor.text)) }
+    }
+
+    @Test fun screenLeadingChoicesKeepTheGridOpenForTheRemainingReading() {
+        val app=instrumentation.targetContext.applicationContext as DualKeyApp
+        runBlocking {
+            app.settings.set(Prefs.japaneseLayout,"QWERTY")
+            app.settings.set(Prefs.learningEnabled,true)
+            app.settings.state.first { it.japaneseQwerty && it.learningEnabled }
+        }
+        fun uses()=app.learning.state.value.entries.firstOrNull { it.reading=="がっこう" && it.text=="学校" }?.count ?: 0
+        val before=uses()
+        "kyouhagakkouniikimasu".forEach { touch(rect(it.toString())) }
+        touch(rect("空白")); touch(rect("一覧"))
+        for (head in listOf("今日は","学校に")) {
+            val node=gridCandidate { it.endsWith("：$head 〔先頭〕") }
+            assertNotNull(head,node)
+            assertTrue(node!!.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            await("grid stays expanded") { findNode { it.text?.toString()=="閉じる" }!=null }
+            main { assertEquals(0,android.view.inputmethod.BaseInputConnection.getComposingSpanStart(editor.text)) }
+        }
+        val rest=gridCandidate { it.endsWith("：行きます") }
+        assertNotNull(rest)
+        assertEquals(before,uses())
+        assertTrue(rest!!.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+        await("screen full commit") { inputText()=="今日は学校に行きます" }
+        await("accepted section learned once") { uses()==before+1 }
+        main { assertEquals(-1,android.view.inputmethod.BaseInputConnection.getComposingSpanStart(editor.text)) }
+    }
+
+    @Test fun switchingEditorsCannotApplyAnOldLeadingChoiceInTheNewField() {
+        letters("KYOUHAGAKKOUNIIKIMASU"); key(KeyEvent.KEYCODE_SPACE)
+        clickLabel("今日は 〔先頭〕")
+        val next=EditText(activity)
+        main {
+            next.id=View.generateViewId()
+            activity.addContentView(next,android.widget.FrameLayout.LayoutParams(250,100,Gravity.TOP))
+            next.setText("別の欄"); next.setSelection(next.length()); next.requestFocus()
+        }
+        await("new editor bound") { "fieldId=${next.id}\n" in diagnostic().replace("\r\n","\n") }
+        assertNull(hardwareNode("物理候補：学校に 〔先頭〕"))
+        main { assertEquals("別の欄",next.text.toString()) }
+        assertTrue(inputText().startsWith("今日は"))
+    }
     @Test fun physicalConversationConvertsTheWholeLoanwordAndTheFollowingClause() {
         letters("GACHAWOHIITAKEDO")
         key(KeyEvent.KEYCODE_COMMA)

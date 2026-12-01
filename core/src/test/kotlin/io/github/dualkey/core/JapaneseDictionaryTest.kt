@@ -200,6 +200,46 @@ class JapaneseDictionaryTest {
         assertEquals(1, place(8))
         assertEquals(place(0), place(8, Candidate("長い", "ながい")))
     }
+
+    @Test fun fullAndLeadingChoicesUseTheSameLatticeWithoutChangingTheOtherModes() {
+        val reading = "きょうはがっこうにいきます"
+        fun lists(key: String, predict: Boolean = false, previousRight: Int = 0) = JapaneseCandidates.generate(
+            key, predict, 64, engine, semantic = semantic, includeLeading = true, previousRight = previousRight)
+        val first = lists(reading)
+        assertEquals("今日は学校に行きます", first.all.first().text)
+        val session = ConversionSession(reading)
+        val today = first.all.first { it.text == "今日は" && it.leading != null }
+        assertTrue(first.all.take(10).any { it.text == "今日" && it.leading != null })
+        assertTrue(first.exact.none { it.leading != null })
+        assertTrue(first.emoji.none { it.leading != null })
+        assertTrue(first.face.none { it.leading != null })
+        assertTrue(lists(reading, predict = true).all.none { it.leading != null })
+        assertTrue(session.accept(today))
+        val second = lists(session.remainingReading, previousRight = today.evidence!!.rightPos!!)
+        val school = second.all.first { it.text == "学校に" && it.leading != null }
+        assertTrue(session.accept(school))
+        val rest = lists(session.remainingReading, previousRight = school.evidence!!.rightPos!!)
+        assertEquals("今日は学校に行きます", session.preview(rest.all.first()))
+    }
+
+    @Test fun aReadingBeyondTheFullLatticeLimitRetainsItsUnconvertedSuffix() {
+        val clause = "きょうはがっこうにいきます。"
+        val reading = clause.repeat(15)
+        val results = JapaneseCandidates.generate(reading, false, 64, engine, includeLeading = true)
+        val head = results.all.first { it.text == "今日は" && it.leading != null }
+        val session = ConversionSession(reading)
+        assertTrue(session.accept(head))
+        assertEquals(reading.removePrefix("きょうは"), session.remainingReading)
+        assertTrue(results.all.any { it.text == reading && it.leading == null })
+    }
+
+    @Test fun aConjugatedPredicateCanOutrankAnUnrelatedKatakanaHomophone() {
+        val reading = "あしたはあめがふるかもしれません"
+        val values = JapaneseCandidates.generate(reading, false, 64, engine, semantic = semantic)
+        assertEquals("明日は雨が降るかもしれません", values.all.first().text)
+        assertTrue(values.all.any { it.text == SemanticConversion.katakana(reading) })
+        assertTrue(words("ふる", false, 64).contains("フル"))
+    }
     @Test fun userDictionaryLiteralsAndNormalization() {
         val custom = DictionaryConversionEngine(lexicon) { mapOf("でゅある" to listOf("DualKey")) }
         assertEquals("DualKey", custom.candidates("でゅある", false, 30).first().text)

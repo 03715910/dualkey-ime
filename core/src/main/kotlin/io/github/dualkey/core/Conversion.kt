@@ -5,8 +5,12 @@ enum class CandidateKind { WORD, SYMBOL, EMOJI, FACE, RELATED }
 enum class CandidateReason(val direct: Boolean = false) {
     DICTIONARY_EXACT(true), LITERAL(true), KATAKANA(true), SEGMENTED(true), WEAK_SEGMENT,
     PREFIX, TAIL, NEXT_WORD, SYMBOL(true), EXPRESSION_EXACT, EXPRESSION_MEANING, EXPRESSION_PREFIX,
-    MEANING, LOANWORD_SPELLING(true), USER_DICTIONARY(true), USER_PREFIX, LEARNED, COUNTER(true), PHRASE(true), PHRASE_PREFIX
+    MEANING, LOANWORD_SPELLING(true), USER_DICTIONARY(true), USER_PREFIX, LEARNED, COUNTER(true), PHRASE(true), PHRASE_PREFIX,
+    LEADING
 }
+
+/** A leading candidate consumes this normalized prefix of the current reading. */
+data class LeadingSpan(val reading: String)
 
 enum class CandidateSource { JAPANESE_LEXICON, USER_DICTIONARY, INPUT, FALLBACK, PHRASE, SYMBOL_ALIAS, SYMBOL_DICTIONARY, EXPRESSION, JMDICT, LOANWORD_ALIAS, HISTORY }
 
@@ -36,7 +40,10 @@ data class Candidate(
     val kind: CandidateKind = CandidateKind.WORD,
     val evidence: CandidateEvidence? = null,
     val alternatives: List<CandidateEvidence> = emptyList(),
+    val leading: LeadingSpan? = null,
 ) {
+    val displayText get() = if (leading == null) text else "$text 〔先頭〕"
+
     fun directlyMatches(input: String): Boolean =
         Personalization.normalizeComposition(input).lowercase().let { key ->
             if (evidence == null) (kind == CandidateKind.WORD || kind == CandidateKind.SYMBOL) &&
@@ -57,10 +64,11 @@ data class Candidate(
 
 /** Keep display order, preferring the full match for commitment and learning. */
 fun mergeCandidates(candidates: Iterable<Candidate>): List<Candidate> {
-    val unique = LinkedHashMap<String, Candidate>()
+    val unique = LinkedHashMap<Any, Candidate>()
     for (candidate in candidates) {
-        val previous = unique[candidate.text]
-        unique[candidate.text] = when {
+        val key = candidate.leading?.let { candidate.text to it } ?: candidate.text
+        val previous = unique[key]
+        unique[key] = when {
             previous == null -> candidate
             previous.evidence?.reason?.direct != true && candidate.evidence?.reason?.direct == true ->
                 candidate.withAlternative(previous)

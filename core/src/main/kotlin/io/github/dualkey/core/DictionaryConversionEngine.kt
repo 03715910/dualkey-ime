@@ -9,17 +9,22 @@ class DictionaryConversionEngine(
 ) : ConversionEngine {
     companion object {
         const val MAX_RECONVERSION_LENGTH = JapaneseReconversion.MAX_LENGTH
+        private const val MAX_LATTICE_LENGTH = 160
     }
 
     private val known=object: LinkedHashMap<String,Set<String>>(64,0.75f,true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String,Set<String>>?)=size>64
     }
+    private data class Head(val end: Int, val surfaceEnd: Int, val wordCost: Int, val connectionCost: Int,
+        val left: Int, val right: Int, val styleCost: Int, val learningDiscount: Int)
+
     private data class Path(
         val text: String, val right: Int, val wordCost: Int, val connectionCost: Int = 0,
         val unknown: Boolean = false, val weak: Boolean = false,
         val learningDiscount: Int = 0, val left: Int = 0,
         val startsWithParticle: Boolean = false, val styleCost: Int = 0,
         val supplemental: Boolean = false,
+        val first: Head? = null, val phrase: Head? = null,
     ) {
         val rankCost get() = wordCost + connectionCost + styleCost - learningDiscount
     }
@@ -54,6 +59,9 @@ class DictionaryConversionEngine(
         }
         return best
     }
+
+    // POS ranges are from id.def for the bundled dictionary format.
+    private fun predicate(pos: Int) = pos in 29..267 || pos in 434..1839 || pos in 2195..2590
 
     override fun candidates(reading: String, prediction: Boolean, limit: Int): List<Candidate> =
         JapaneseCandidates.generate(reading, prediction, limit, this).all
@@ -96,15 +104,23 @@ class DictionaryConversionEngine(
     }
 
     internal fun search(input: String, prediction: Boolean, count: Int, history: Map<String, Map<String, LearnedChoice>>,
-        now: Long, semantic: JapaneseLexicon? = null): List<Candidate> {
-        if (input.isEmpty() || input.length > 160) return emptyList()
+        now: Long, semantic: JapaneseLexicon? = null, includeLeading: Boolean = false, previousRight: Int = 0): List<Candidate> {
+        if (input.isEmpty()) return emptyList()
+        if (input.length > MAX_LATTICE_LENGTH) {
+            if (!includeLeading) return emptyList()
+            // A very long composing span can still be converted in steps.
+            // Bound the lookup and leave the suffix in the original session.
+            val end = (64 downTo 2).firstOrNull { ConversionSession.eligibleBoundary(input, it) } ?: return emptyList()
+            return search(input.substring(0, end), false, count, history, now, semantic, true, previousRight)
+                .filter { it.leading != null }
+        }
         val dictionary = user()
         val result = ArrayList<Candidate>()
         val source = CandidateSource.JAPANESE_LEXICON
         fun addWord(word: LexiconWord, reason: CandidateReason, reading: String = input, prefix: Path? = null,
             addedLength: Int = 0, origin: CandidateSource = source) {
             val wordCost = (prefix?.wordCost ?: 0) + word.cost
-            val connection = (prefix?.connectionCost ?: 0) + lexicon.transition(prefix?.right ?: 0, word.left) +
+            val connection = (prefix?.connectionCost ?: 0) + lexicon.transition(prefix?.right ?: previousRight, word.left) +
                 lexicon.transition(word.right, 0)
             // Keep the raw dictionary and connection costs separate from completion and learning.
             val completion = if (addedLength == 0) 0 else addedLength * 90
@@ -121,7 +137,7 @@ class DictionaryConversionEngine(
 
         val states = Array(input.length + 1) { ArrayList<Path>() }
         val lemmas = HashMap<String, List<LexiconWord>>()
-        states[0].add(Path("", 0, 0))
+        states[0].add(Path("", previousRight, 0))
         val beam = 96
         val containsDigits = input.any(Char::isDigit)
         for (start in input.indices) {
@@ -163,6 +179,14 @@ class DictionaryConversionEngine(
                 lexicon.hasBundledPos && (match.word.left in 29..433 || match.word.left in 2593..2595) &&
                     match.word.text.any { it in 'ぁ'..'ゖ' } && input.substring(start, match.end) == match.word.text
             }.map { it.end }.toSet()
+            val auxiliaries = if (lexicon.hasBundledPos && start > 0 && prefixes.any { predicate(it.right) })
+                matches.filter { it.word.left in 29..267 && input.regionMatches(start, it.word.text, 0, it.end - start) &&
+                    it.word.text.length == it.end - start }
+            else emptyList()
+            val predicateEnds = if (lexicon.hasBundledPos && prefixes.any { it.right in 365..381 })
+                matches.asSequence().filter { it.word.left in 631..856 && it.word.text.any { char -> char in '一'..'龯' } }
+                    .map { it.end }.toSet()
+            else emptySet()
             val parentsByLeft = HashMap<Int, List<Path>>()
             for ((finish, word, unknown, origin) in matches) {
                 if (start == 0 && finish == input.length) continue // already collected by exact lookup
@@ -177,13 +201,37 @@ class DictionaryConversionEngine(
                 val styleCost = (if (finish in functionWordEnds && word.text != reading &&
                     word.text == SemanticConversion.katakana(reading)) 3000 else 0) +
                     inflectedSpellingPenalty(reading, word, lemmas)
+                val katakanaHomophone = finish in predicateEnds && word.left in 1851..1935 &&
+                    word.text == SemanticConversion.katakana(reading)
                 for (parent in parents) {
-                    states[finish].add(Path(parent.text + word.text, word.right, parent.wordCost + word.cost,
-                        parent.connectionCost + lexicon.transition(parent.right, word.left), parent.unknown || unknown,
+                    // Prefer the written auxiliary after an inflected predicate when
+                    // the matrix also favors that connection. A homophone remains selectable.
+                    val transition = lexicon.transition(parent.right, word.left)
+                    val splitsAuxiliary = word.left >= 434 && word.text != reading &&
+                        auxiliaries.isNotEmpty() && predicate(parent.right) && auxiliaries.any {
+                            it.end <= finish && lexicon.transition(parent.right, it.word.left) < transition &&
+                                (it.end == finish || it.word.left in 169..267 && it.end - start >= 2)
+                        }
+                    val grammarCost = if (splitsAuxiliary || katakanaHomophone && parent.right in 365..381) 1500 else 0
+                    var path = Path(parent.text + word.text, word.right, parent.wordCost + word.cost,
+                        parent.connectionCost + transition, parent.unknown || unknown,
                         parent.weak || strayDigit,
                         (parent.learningDiscount + discount).coerceAtMost(400), if (start == 0) word.left else parent.left,
-                        parent.startsWithParticle || startsWithParticle, parent.styleCost + styleCost,
-                        parent.supplemental || origin == CandidateSource.JMDICT))
+                        parent.startsWithParticle || startsWithParticle, parent.styleCost + styleCost + grammarCost,
+                        parent.supplemental || origin == CandidateSource.JMDICT, parent.first, parent.phrase)
+                    if (includeLeading && finish < input.length) {
+                        val startsPhrase = start == 0 && !startsWithParticle ||
+                            parent.first == null && parent.startsWithParticle && start <= 4 && !parent.unknown && word.left > 433
+                        val firstWord = startsPhrase && !unknown && word.text.any(Char::isLetter)
+                        val extend = parent.first != null && parent.phrase?.end == start &&
+                            lexicon.hasBundledPos && word.left in 29..433 && finish - parent.first.end <= 4
+                        if ((firstWord || extend) && ConversionSession.eligibleBoundary(input, finish)) {
+                            val head = Head(finish, path.text.length, path.wordCost, path.connectionCost,
+                                path.left, path.right, path.styleCost, path.learningDiscount)
+                            path = path.copy(first = parent.first ?: head, phrase = head)
+                        }
+                    }
+                    states[finish].add(path)
                 }
                 if (states[finish].size > 1800) {
                     val compact = best(states[finish], beam * 2)
@@ -191,7 +239,8 @@ class DictionaryConversionEngine(
                 }
             }
         }
-        for (path in best(states.last(), beam * 2)) {
+        val fullPaths = best(states.last(), beam * 2)
+        for (path in fullPaths) {
             val weak = path.weak || path.unknown || input.length <= 2
             val reason = if (weak) CandidateReason.WEAK_SEGMENT else CandidateReason.SEGMENTED
             val connection = path.connectionCost + lexicon.transition(path.right, 0)
@@ -199,6 +248,30 @@ class DictionaryConversionEngine(
                 CandidateEvidence(reason, if (path.supplemental) CandidateSource.JMDICT else source,
                     input, wordCost = path.wordCost, connectionCost = connection,
                     learningDiscount = path.learningDiscount, leftPos = path.left, rightPos = path.right, styleCost = path.styleCost))
+        }
+        if (includeLeading) {
+            // Use the leading edges of viable complete paths. Cost comparisons
+            // here are on the same input, including the suffix and EOS.
+            val usable = fullPaths.filter { !it.weak && it.first != null }
+            val reference = usable.firstOrNull { !it.unknown } ?: usable.firstOrNull()
+            if (reference != null) {
+                fun completeCost(path: Path) = path.rankCost + lexicon.transition(path.right, 0)
+                val ceiling = completeCost(reference) + 1500
+                val heads = HashSet<Pair<String, Int>>()
+                for (path in usable) {
+                    if (completeCost(path) > ceiling || reference.unknown != path.unknown) continue
+                    for (head in listOfNotNull(path.phrase, path.first)) {
+                        val reading = input.substring(0, head.end)
+                        val surface = path.text.substring(0, head.surfaceEnd)
+                        if (head.end < 2 || surface == reading || !heads.add(surface to head.end)) continue
+                        result += Candidate(surface, reading, evidence = CandidateEvidence(CandidateReason.LEADING,
+                            source, reading, head.end, head.wordCost, head.connectionCost,
+                            learningDiscount = head.learningDiscount, leftPos = head.left, rightPos = head.right,
+                            styleCost = head.styleCost), leading = LeadingSpan(reading))
+                    }
+                    if (heads.size >= 8) break
+                }
+            }
         }
         if (!prediction) return result
 

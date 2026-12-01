@@ -52,9 +52,11 @@ object Personalization {
                     ?: continuation.alternatives.firstNotNullOfOrNull { it.continuation?.takeIf { pair -> pair.text == candidate.text } }
                 if (pair == null) 1 else strength(
                     LearnedChoice(pair.reading, pair.text, pair.count, pair.lastUsed), now,
-                ).coerceIn(1, 3)
+                ).coerceAtMost(3)
             }
-            val boost = (shift + contextShift).coerceAtMost(4)
+            // One confirmation can contribute to both the choice and its
+            // continuation. Use the stronger signal without counting it twice.
+            val boost = maxOf(shift, contextShift)
             (index * 2 - boost * 2 - if (boost > 0) 1 else 0) to enriched
         }.sortedBy { it.first }.map { it.second }
     }

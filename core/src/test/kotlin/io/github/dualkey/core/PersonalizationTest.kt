@@ -26,4 +26,22 @@ class PersonalizationTest {
         assertFalse(Personalization.valid("あ","a\nb"))
         assertFalse(Personalization.valid("あ".repeat(81),"word"))
     }
+
+    @Test fun aConfirmedChoiceAndItsContextDoNotStackAndAnOldPairDecays() {
+        val now = 2_000_000_000_000L
+        val key = "かんじ"
+        val choices = List(10) { Candidate("候補$it", key) }
+        val target = choices[4]
+        val recent = LearnedChoice(key, target.text, 4, now)
+        fun place(choice: LearnedChoice?, pairDate: Long): Int {
+            val pair = LearnedContinuation("文脈", target.text, key, 4, pairDate)
+            val prediction = target.copy(evidence = CandidateEvidence(CandidateReason.NEXT_WORD,
+                CandidateSource.HISTORY, key, continuation = pair))
+            val history = choice?.let { mapOf(it.text to it) }.orEmpty()
+            return Personalization.rank(choices, history, now, mapOf(target.text to prediction)).indexOfFirst { it.text == target.text }
+        }
+        assertEquals(2, place(recent, now))
+        assertEquals(2, place(null, now))
+        assertEquals(4, place(null, 1))
+    }
 }
