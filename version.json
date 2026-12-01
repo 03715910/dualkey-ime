@@ -1,15 +1,16 @@
 {
   "packageName": "io.github.user03715910.dualkey",
-  "versionCode": 50,
-  "versionName": "0.1.47",
+  "versionCode": 51,
+  "versionName": "0.1.48",
   "releaseDate": "2026-12-01",
-  "apkUrl": "https://github.com/03715910/dualkey-ime/releases/download/v0.1.47/DualKeyIME-0.1.47.apk",
+  "apkUrl": "https://github.com/03715910/dualkey-ime/releases/download/v0.1.48/DualKeyIME-0.1.48.apk",
   "websiteUrl": "https://03715910.github.io/dualkey-ime/",
-  "sha256": "320b4c340b2c9843fb59c40bce5e1767acfac538b83a5c38a4e7449634abce33",
-  "sizeBytes": 102360160,
+  "sha256": "db4b5b11298bba721765fdd4e6cea6cd2f23b0ecd7c3c73f1c456e001d07dd9a",
+  "sizeBytes": 102360156,
   "minSdk": 26,
   "required": false,
   "releaseNotes": [
-    "貼り付け履歴の「全削除」で通常の項目だけを削除し、固定済みのテキスト・画像・動画を残します。"
+    "貼り付け履歴を「最近のコピー」と「固定済み」に分け、横スワイプやタブで切り替えられるようにしました。",
+    "横並びの変換候補からスクロールバーを取り除き、横にスワイプしたあとも候補をタップしやすくしました。"
   ]
 }
