@@ -1,6 +1,22 @@
 [
   {
     "packageName": "io.github.user03715910.dualkey",
+    "versionCode": 47,
+    "versionName": "0.1.44",
+    "releaseDate": "2026-12-01",
+    "apkUrl": "https://github.com/03715910/dualkey-ime/releases/download/v0.1.44/DualKeyIME-0.1.44.apk",
+    "websiteUrl": "https://03715910.github.io/dualkey-ime/",
+    "sha256": "26cedd1b0e0afabd2f812214fc7eb9bd69b5c02dba9f749fb28175e6c1d1ca3b",
+    "sizeBytes": 102360424,
+    "minSdk": 26,
+    "required": false,
+    "releaseNotes": [
+      "物理キーボードの変換候補を、Androidが割り当てたIMEと同じ画面のカーソル付近へ表示するよう調整しました。",
+      "使い方ガイドに、Samsung DeXで候補がスマホ側に表示される場合の設定を追加しました。"
+    ]
+  },
+  {
+    "packageName": "io.github.user03715910.dualkey",
     "versionCode": 46,
     "versionName": "0.1.43",
     "releaseDate": "2026-11-24",
