@@ -54,9 +54,11 @@ def main():
     def diagnostic():
         return shell("dumpsys", "activity", "service", ime)
 
+    def fixture_state():
+        return shell("dumpsys", "activity", fixture)
+
     def text():
-        data = shell("dumpsys", "activity", fixture)
-        if match := re.search(r"FixtureText64:[ \t]*([A-Za-z0-9+/=]+)", data):
+        if match := re.search(r"FixtureText64:[ \t]*([A-Za-z0-9+/=]+)", fixture_state()):
             return base64.b64decode(match[1]).decode("utf-8")
         return ""
 
@@ -81,7 +83,12 @@ def main():
     shell("am", "start", "-W", "-n", f"{package}/{namespace}.settings.MainActivity")
     await_state("external candidate service bound", lambda: "DualKey 外部画面の変換候補" in shell("dumpsys", "accessibility"))
     try:
-        shell("am", "start", "-W", "--display", args.display, "-f", "0x10008000", "-n", fixture)
+        shell("am", "start", "-S", "-W", "--display", args.display, "-f", "0x10008000", "-n", fixture)
+        sizes = re.findall(r"(?:Physical|Override) size: (\d+)x(\d+)", shell("wm", "size", "-d", args.display))
+        width, height = map(int, sizes[-1])
+        # Starting an activity need not promote an untrusted secondary display.
+        shell("input", "-d", args.display, "tap", width // 2, height // 2)
+        await_state("the fixture has focus on the secondary display", lambda: "windowFocus=true" in fixture_state())
         shell("am", "broadcast", "-n", receiver, "--es", "command", "edit")
         await_state("the system attached the external editor to the phone IME", ime_on_phone)
         shell("input", "-d", args.display, "keyevent", "KEYCODE_KANA")
@@ -91,8 +98,13 @@ def main():
         bounds = tuple(map(int, await_state("a single candidate window on the external display", external_panel).groups()))
         assert text() == "今日"
         assert "anchor=caret" in diagnostic()
-        density = int(re.search(r"(?:Physical|Override) density: (\d+)",
-                                shell("wm", "density", "-d", args.display)).group(1))
+        # The shell's wm density command can report the primary density for
+        # a virtual display. Read the target's logical display metrics instead.
+        display = re.search(rf"mBaseDisplayInfo=DisplayInfo.*displayId {args.display},[^\n]*density (\d+) ",
+                            shell("dumpsys", "display"))
+        if display is None:
+            raise RuntimeError(f"Display {args.display} has no reported density.")
+        density = int(display[1])
         # The list's title occupies 25 dp, its first row 36 dp and top padding 4 dp.
         shell("input", "-d", args.display, "tap", (bounds[0] + bounds[2]) // 2, bounds[1] + 47 * density // 160)
         await_state("clicking the monitor candidate commits and closes it",
