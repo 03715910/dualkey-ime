@@ -25,7 +25,9 @@ OSがIMEへ渡す前に処理するキーはアプリから取得できません
 
 候補一覧は、現在のIMEウィンドウと同じディスプレイに付属するフォーカスを取らない `TYPE_APPLICATION_PANEL` です。[InputConnection.requestCursorUpdates](https://developer.android.com/reference/android/view/inputmethod/InputConnection#requestCursorUpdates(int)) と [CursorAnchorInfo](https://developer.android.com/reference/android/view/inputmethod/CursorAnchorInfo) の座標変換で、カーソル付近に表示します。下に収まらなければ上へ、カーソルの位置が取れなければ入力欄の境界付近へ配置します。どちらも取得できない場合は、IMEが表示される画面の上部へ配置します。完全非表示時は高さ0の候補ホストを表示し、`onComputeInsets` で入力領域を予約せず、候補だけをタッチ可能にします。パスワード・予測禁止欄では候補一覧を出しません。
 
-DeXなどの外部ディスプレイでは、AndroidがIMEの表示先を選びます。IMEを外部ディスプレイに表示できる構成では、候補も同じ画面へ表示します。AndroidがIMEをスマホ側に割り当てる構成では、入力先アプリと異なる画面のカーソル座標が得られないことがあります。DeXのキーボードの表示場所を選べる場合は、テレビまたはモニターを選びます。[AndroidのマルチディスプレイでのIME表示](https://source.android.com/docs/core/display/multi_display/ime-support)
+DeXで候補がスマホ側に出る場合は、DualKeyの「設定 → 物理キーボード → DeX・外部画面」を開きます。Androidのユーザー補助の設定で「DualKey 外部画面の変換候補」を有効にすると、Android 11以降で利用できます。
+
+Androidが画面キーボードをスマホ側に割り当てても、外部画面で入力を受けているアプリを確認し、候補一覧をその画面に表示します。アプリが文字の位置を提供する場合はカーソル付近、提供しない場合は入力欄の付近を基準にします。この機能が参照するのは候補の配置に必要な画面・フォーカス・位置の情報です。入力文を記録・送信しません。Androidが画面キーボードを入力欄と同じ画面に置く場合は、従来どおりIMEの候補ウィンドウが使われます。 [AndroidのマルチディスプレイでのIME表示](https://source.android.com/docs/core/display/multi_display/ime-support)
 
 一覧は選択位置を含む最大7件を表示し、矢印などでページをまたいで全候補を巡回できます。通常の画面候補・一覧・追加検索は維持しています。入力終了、変換確定、取消、言語切り替え、範囲選択などで閉じます。配布・署名・更新処理や学習DBの形式は変更していません。
 

@@ -198,6 +198,7 @@ class DualKeyService : InputMethodService() {
         } }
         scope.launch { ImeControl.requests.collect { request -> if (request!=null && hasEditor()) applyDisplayRequest(request) } }
         scope.launch { app.hardwareKeyboardConnected.collect { if (it!=visibility.connected) hardwareChanged() } }
+        scope.launch { ExternalCandidateService.changes.collect { if (hardwareCandidates) showHardwareCandidates() } }
     }
     override fun onCreateInputView(): View = KeyboardUi(this,::onScreenKey,::feedback).also { ui=it; it.dictionaryStatus(app.japaneseDictionary.message.value); rebuild(); refreshCandidates(); updateNavigationAppearance() }.root
     override fun onWindowShown() {
@@ -681,6 +682,38 @@ class DualKeyService : InputMethodService() {
             closeHardwarePanel(releaseHost=thinHost && (!hardwareCandidates || !hasEditor() || !candidateLoading))
             return
         }
+        val imeWindow=window?.window ?: return
+        val title=when {
+            reconversion!=null -> "再変換候補"
+            continuationCandidates -> "続きの予測"
+            hardwarePredictionOpen -> "入力中の予測"
+            else -> "変換候補"
+        }
+        val mode=hardwareMode.takeUnless { continuationCandidates || reconversion!=null }
+        if (Build.VERSION.SDK_INT>=30) {
+            val access=ExternalCandidateService.active
+            val editorPackage=currentInputEditorInfo?.packageName
+            if (access!=null && editorPackage!=null) {
+                val destination=runCatching { access.destination(editorPackage,imeDisplayId(imeWindow)) }
+                    .getOrDefault(ExternalCandidateService.Destination.Unresolved)
+                when (destination) {
+                    is ExternalCandidateService.Destination.External -> {
+                        releaseCandidateHost()
+                        runCatching {
+                            hardwarePanel.showExternal(access.overlayOn(destination.display),destination,
+                                candidateRecords,selected,title,mode,canLoadMoreHardwareCandidates())
+                        }.onFailure { hardwarePanel.dismiss() }
+                        return
+                    }
+                    ExternalCandidateService.Destination.Unresolved -> {
+                        // An ambiguous focus report must not send candidates to the phone.
+                        closeHardwarePanel(releaseHost=true)
+                        return
+                    }
+                    ExternalCandidateService.Destination.Ime -> Unit
+                }
+            }
+        }
         if (needsCandidateHost && !candidateHostRequested) {
             if (SystemClock.uptimeMillis()<ownHideSettlesAt) {
                 retryCandidateHost()
@@ -692,15 +725,8 @@ class DualKeyService : InputMethodService() {
             // An earlier requestHideSelf can leave the client's IME surface hidden.
             if (Build.VERSION.SDK_INT>=28) requestShowSelf(0) else showLegacy()
         }
-        val imeWindow=window?.window ?: return
         val top=visibleKeyboard()?.let { view -> IntArray(2).also(view::getLocationOnScreen)[1] }
-        val title=when {
-            reconversion!=null -> "再変換候補"
-            continuationCandidates -> "続きの予測"
-            hardwarePredictionOpen -> "入力中の予測"
-            else -> "変換候補"
-        }
-        hardwarePanel.show(imeWindow,candidateRecords,selected,title,hardwareMode.takeUnless { continuationCandidates || reconversion!=null },top,
+        hardwarePanel.show(imeWindow,candidateRecords,selected,title,mode,top,
             needsCandidateHost && settings.hideImeCaption,canLoadMoreHardwareCandidates())
     }
     private fun retryCandidateHost() {
@@ -715,31 +741,35 @@ class DualKeyService : InputMethodService() {
 
     private fun closeHardwarePanel(releaseHost: Boolean=false) {
         hardwarePanel.dismiss()
-        if (releaseHost) {
-            candidateHostRetry?.cancel()
-            if (!candidateHostRequested) return
-            candidateHostRequested=false
-            val wasUpdating=updatingVisibility
-            updatingVisibility=true
-            try { setCandidatesViewShown(false) }
-            finally { updatingVisibility=wasUpdating }
-            if (unclippedImeHeight!=null && windowShown && !ownHidePending &&
-                (visibility.mode==DisplayMode.HIDDEN || !editorRequested)) {
-                ownHidePending=true
-                ownHideSettlesAt=SystemClock.uptimeMillis()+350
-                requestHideSelf(0)
-            }
-            updateCaptionVisibility()
-        }
+        if (releaseHost) releaseCandidateHost()
     }
+
+    private fun releaseCandidateHost() {
+        candidateHostRetry?.cancel()
+        if (!candidateHostRequested) return
+        candidateHostRequested=false
+        val wasUpdating=updatingVisibility
+        updatingVisibility=true
+        try { setCandidatesViewShown(false) }
+        finally { updatingVisibility=wasUpdating }
+        if (unclippedImeHeight!=null && windowShown && !ownHidePending &&
+            (visibility.mode==DisplayMode.HIDDEN || !editorRequested)) {
+            ownHidePending=true
+            ownHideSettlesAt=SystemClock.uptimeMillis()+350
+            requestHideSelf(0)
+        }
+        updateCaptionVisibility()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun imeDisplayId(window: Window) = window.decorView.display?.displayId ?: window.windowManager.defaultDisplay.displayId
+
     override fun onUpdateCursorAnchorInfo(info: CursorAnchorInfo) {
         super.onUpdateCursorAnchorInfo(info)
         if (!hasEditor()) return
         val imeWindow=window?.window ?: return
         // The Android IME host may not be attached yet when the first anchor arrives.
-        @Suppress("DEPRECATION")
-        val displayId=imeWindow.decorView.display?.displayId ?: imeWindow.windowManager.defaultDisplay.displayId
-        hardwarePanel.cursor(info,displayId)
+        hardwarePanel.cursor(info,imeDisplayId(imeWindow))
         showHardwareCandidates()
     }
     private fun moreCandidates(all: Boolean=false) {

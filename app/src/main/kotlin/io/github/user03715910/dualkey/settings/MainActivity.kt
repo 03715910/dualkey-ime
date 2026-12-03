@@ -408,6 +408,10 @@ class MainActivity : AppCompatActivity() {
             text("完全非表示中も候補一覧を開けます。候補は矢印で選び、Enterで確定します。F6で候補の種類を切り替えられます。")
             text("対応するAndroidでは、キーボード切替と下向き矢印のバーも隠します。通常表示へ戻すと復帰します。機種・OSによっては端末側の表示設定も必要です。")
         }
+        if (Build.VERSION.SDK_INT>=30) section("DeX・外部画面") {
+            text("候補がスマホ側に出る場合は、Androidのユーザー補助で「DualKey 外部画面の変換候補」を有効にしてください。変換時に入力欄の画面と位置を取得し、候補を表示します。入力文の読み取り・保存・送信は行いません。")
+            button("ユーザー補助の設定を開く") { openIntent(Intent(AndroidSettings.ACTION_ACCESSIBILITY_SETTINGS)) }
+        }
         section("通知から切り替え") {
             toggle("表示切替の通知を使う",Prefs.visibilityNotification,s.visibilityNotification) { enabled ->
                 if (enabled) requestNotificationPermission()

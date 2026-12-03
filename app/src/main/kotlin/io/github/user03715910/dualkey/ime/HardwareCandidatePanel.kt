@@ -26,9 +26,10 @@ import android.widget.ListView
 import android.widget.TextView
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.annotation.RequiresApi
 import io.github.dualkey.core.Candidate
 
-/** A non-focusable subwindow attached to the IME. */
+/** A non-focusable candidate window on the active editor's display. */
 internal class HardwareCandidatePanel(
     private val choose: (Candidate) -> Unit,
     private val changeMode: (CandidateMode) -> Unit,
@@ -94,14 +95,9 @@ internal class HardwareCandidatePanel(
         val origin: Rect
         val safe: Rect
         if (Build.VERSION.SDK_INT>=30) {
-            val metrics=manager.currentWindowMetrics
-            origin=metrics.bounds
-            val insets=if (thinHost) WindowInsetsCompat.toWindowInsetsCompat(metrics.windowInsets)
-                else ViewCompat.getRootWindowInsets(host) ?: WindowInsetsCompat.toWindowInsetsCompat(metrics.windowInsets)
-            val bars=insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
-            val nav=insets.getInsetsIgnoringVisibility(WindowInsetsCompat.Type.navigationBars())
-            safe=Rect(origin.left+maxOf(bars.left,nav.left),origin.top+bars.top,
-                origin.right-maxOf(bars.right,nav.right),origin.bottom-maxOf(bars.bottom,nav.bottom))
+            val frame=screenFrame(manager, if (thinHost) null else ViewCompat.getRootWindowInsets(host))
+            origin=frame.first
+            safe=frame.second
         } else {
             @Suppress("DEPRECATION")
             val size=Point().also(display::getRealSize)
@@ -110,6 +106,36 @@ internal class HardwareCandidatePanel(
         }
         if (!thinHost && !visible.isEmpty && !safe.intersect(visible)) safe.setEmpty()
         if (keyboardTop!=null) safe.bottom=minOf(safe.bottom,keyboardTop)
+        render(context, manager, displayId, token, WindowManager.LayoutParams.TYPE_APPLICATION_PANEL,
+            origin, safe, anchor?.takeIf { it.displayId==displayId }, values, selected, title, mode, canLoadMore)
+    }
+
+    @RequiresApi(30)
+    fun showExternal(context: Context, editor: ExternalCandidateService.Destination.External, values: List<Candidate>,
+        selected: Int, title: String, mode: CandidateMode?, canLoadMore: Boolean) {
+        val manager = context.getSystemService(WindowManager::class.java) ?: run { dismiss(); return }
+        val displayId = editor.display.displayId
+        if (attachedToken != null || attachedManager !== manager || attachedDisplayId != displayId) dismiss()
+        val (origin, safe) = screenFrame(manager, null)
+        render(context, manager, displayId, null, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            origin, safe, Anchor(displayId, editor.caret, editor.field), values, selected, title, mode, canLoadMore)
+    }
+
+    @RequiresApi(30)
+    private fun screenFrame(manager: WindowManager, rootInsets: WindowInsetsCompat?): Pair<Rect, Rect> {
+        val metrics=manager.currentWindowMetrics
+        val origin=metrics.bounds
+        val insets=rootInsets ?: WindowInsetsCompat.toWindowInsetsCompat(metrics.windowInsets)
+        val bars=insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+        val nav=insets.getInsetsIgnoringVisibility(WindowInsetsCompat.Type.navigationBars())
+        return origin to Rect(origin.left+maxOf(bars.left,nav.left),origin.top+bars.top,
+            origin.right-maxOf(bars.right,nav.right),origin.bottom-maxOf(bars.bottom,nav.bottom))
+    }
+
+    private fun render(context: Context, manager: WindowManager, displayId: Int, token: IBinder?, type: Int,
+        origin: Rect, safe: Rect, geometry: Anchor?, values: List<Candidate>, selected: Int,
+        title: String, mode: CandidateMode?, canLoadMore: Boolean) {
+        fun dp(value: Int)=context.dp(value)
         safe.inset(dp(8),dp(6))
 
         val width=minOf(dp(288),safe.width())
@@ -119,7 +145,6 @@ internal class HardwareCandidatePanel(
         val padding=dp(4)*2
         val gap=dp(6)
         val minHeight=rowHeight+padding
-        val geometry=anchor?.takeIf { it.displayId==displayId }
         fun roomAround(rect: Rect)=Rect.intersects(safe,rect) &&
             maxOf(rect.top-safe.top,safe.bottom-rect.bottom)>=minHeight+gap
         val cursor=geometry?.caret?.takeIf(::roomAround)
@@ -148,7 +173,7 @@ internal class HardwareCandidatePanel(
         val dark=context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK==Configuration.UI_MODE_NIGHT_YES
         val nextPage=Page(values,selected,title,mode,showTabs,showTitle,dark,canLoadMore)
         if (frame==bounds && page==nextPage) return
-        val params=WindowManager.LayoutParams(width,height,WindowManager.LayoutParams.TYPE_APPLICATION_PANEL,
+        val params=WindowManager.LayoutParams(width,height,type,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,PixelFormat.TRANSLUCENT).apply {
             this.token=token; gravity=Gravity.TOP or Gravity.LEFT; this.x=bounds.left; this.y=bounds.top
@@ -171,12 +196,15 @@ internal class HardwareCandidatePanel(
                 field!=null -> "editor"
                 else -> "fallback"
             }
-            status="attached=${panel.isAttachedToWindow}, shown=${panel.isShown}, anchor=$positionSource, display=$displayId, bounds=$bounds"
+            val route=if (type==WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY) "external" else "ime"
+            status="attached=${panel.isAttachedToWindow}, shown=${panel.isShown}, anchor=$positionSource, display=$displayId, bounds=$bounds, route=$route"
         } catch (e: WindowManager.BadTokenException) {
             dismiss(); status=e.toString()
         } catch (e: SecurityException) {
             dismiss(); status=e.toString()
         } catch (e: IllegalArgumentException) {
+            dismiss(); status=e.toString()
+        } catch (e: WindowManager.InvalidDisplayException) {
             dismiss(); status=e.toString()
         }
     }

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="external_candidate_name">DualKey 外部画面の変換候補</string>
+    <string name="external_candidate_description">DeXなどで画面キーボードと入力欄が別々の画面にあるとき、物理キーボードの変換候補を入力欄の付近に表示します。入力欄の位置を調べるため、Androidのユーザー補助で画面情報へのアクセスが必要です。この機能は入力文を読み取ったり、記録・送信したりしません。</string>
+</resources>

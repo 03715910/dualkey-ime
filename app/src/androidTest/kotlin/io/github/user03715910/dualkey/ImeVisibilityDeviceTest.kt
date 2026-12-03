@@ -1,6 +1,7 @@
 package io.github.user03715910.dualkey
 
 import android.accessibilityservice.AccessibilityServiceInfo
+import android.app.UiAutomation
 import android.content.ComponentName
 import android.content.pm.PackageManager
 import android.os.ParcelFileDescriptor
@@ -13,6 +14,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import io.github.dualkey.core.DisplayMode
 import io.github.user03715910.dualkey.data.Prefs
+import io.github.user03715910.dualkey.ime.ExternalCandidateService
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.flow.first
 import org.junit.*
@@ -24,7 +26,9 @@ import java.io.File
 @RunWith(AndroidJUnit4::class)
 class ImeVisibilityDeviceTest {
     private val instrumentation=InstrumentationRegistry.getInstrumentation()
-    private val automation get()=instrumentation.uiAutomation
+    private val automation get()=if (InstrumentationRegistry.getArguments().getString("externalCandidateSupport")=="true")
+        instrumentation.getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
+    else instrumentation.uiAutomation
     private val app get()=instrumentation.targetContext.applicationContext as DualKeyApp
     private val fixture="${instrumentation.context.packageName}/io.github.user03715910.dualkey.fixtures.LifecycleFixtureActivity"
     private fun shell(command: String): String=ParcelFileDescriptor.AutoCloseInputStream(automation.executeShellCommand(command)).use { String(it.readBytes()) }
@@ -137,6 +141,62 @@ class ImeVisibilityDeviceTest {
                 text()=="今日" && panelWindow().isEmpty()
             }
         }
+    }
+
+    @Test fun externalCandidateWindowUsesEditorDisplayWhileImeIsOnThePhone() {
+        Assume.assumeTrue(android.os.Build.VERSION.SDK_INT>=30)
+        val external=InstrumentationRegistry.getArguments().getString("candidateDisplay")?.toIntOrNull()
+        Assume.assumeTrue("Provide a secondary display with IME fallback to the default display",
+            external!=null && external>0 && InstrumentationRegistry.getArguments().getString("externalCandidateSupport")=="true")
+        checkNotNull(external)
+        val component=ComponentName(instrumentation.targetContext,ExternalCandidateService::class.java)
+        val enabled=shell("settings get secure enabled_accessibility_services").trim().split(':')
+        val others=enabled.filter { ComponentName.unflattenFromString(it)!=component }
+        Assume.assumeTrue("Enable the external candidate service on the test emulator first",others.size<enabled.size)
+        if (ExternalCandidateService.active==null) {
+            // Instrumentation can force-stop the target after the service was enabled.
+            shell("settings put secure enabled_accessibility_services '${others.joinToString(":")}'")
+            shell("settings put secure enabled_accessibility_services '${enabled.joinToString(":")}'")
+        }
+        await("external candidate accessibility service connected") { ExternalCandidateService.active!=null }
+        click("close")
+        launch(displayId=external)
+        await("external fixture focused") { fixtureState().contains("windowFocus=true") }
+        click("edit")
+        await("editor bound to phone IME by the system") {
+            val state=shell("dumpsys input_method")
+            fixtureState().contains("focus=true") && ImeControl.state.value.editorActive &&
+                state.contains("mCurTokenDisplayId=0") &&
+                state.lineSequence().any { "mCurClient=" in it && "mSelfReportedDisplayId=$external}" in it }
+        }
+        main { ImeControl.request(DisplayMode.HIDDEN) }; stableHidden()
+        shell("input -d $external text kyou")
+        await("romaji reached the external editor") { text()=="きょう" }
+        shell("input -d $external keyevent ${KeyEvent.KEYCODE_SPACE}")
+        fun panelWindows()=shell("dumpsys window windows").split(Regex("(?m)^  Window #")).filter {
+            it.lineSequence().firstOrNull()?.contains("DualKey hardware candidates")==true
+        }
+        await("candidate panel attached to external display only") {
+            val windows=panelWindows()
+            windows.size==1 && windows.single().contains("mDisplayId=$external ") &&
+                diagnostic().contains("route=external") && text()=="今日"
+        }
+        fun node(description: String): AccessibilityNodeInfo? {
+            fun find(root: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+                if (root==null || root.contentDescription?.toString()==description) return root
+                return (0 until root.childCount).firstNotNullOfOrNull { find(root.getChild(it)) }
+            }
+            return automation.windowsOnAllDisplays.get(external)?.firstNotNullOfOrNull { find(it.root) }
+        }
+        await("candidate and editor visible on the monitor") { node("物理候補：今日")!=null && node("fixture-editor")!=null }
+        val panel=Rect().also(node("物理キーボードの候補一覧")!!::getBoundsInScreen)
+        val field=Rect().also(node("fixture-editor")!!::getBoundsInScreen)
+        assertTrue("Panel $panel should be near and above the bottom editor $field",panel.bottom<=field.top &&
+            field.top-panel.bottom<=80 && Rect.intersects(Rect(field.left,0,field.right,field.top),panel))
+        val row=Rect().also(node("物理候補：今日")!!::getBoundsInScreen)
+        shell("input -d $external tap ${row.centerX()} ${row.centerY()}")
+        await("clicking the monitor candidate commits to its editor") { text()=="今日" && panelWindows().isEmpty() }
+        assertFalse(ImeControl.state.value.keyboardVisible)
     }
     private fun mediaResult()=shell("dumpsys activity $fixture").lineSequence().firstOrNull { it.contains("FixtureMedia:") }.orEmpty()
     private fun keyboardAction(label: String,action: Int=AccessibilityNodeInfo.ACTION_CLICK) {
