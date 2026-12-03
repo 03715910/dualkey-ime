@@ -1,6 +1,22 @@
 [
   {
     "packageName": "io.github.user03715910.dualkey",
+    "versionCode": 53,
+    "versionName": "0.1.50",
+    "releaseDate": "2026-12-03",
+    "apkUrl": "https://github.com/03715910/dualkey-ime/releases/download/v0.1.50/DualKeyIME-0.1.50.apk",
+    "websiteUrl": "https://03715910.github.io/dualkey-ime/",
+    "sha256": "5e78bb31fa1b68496d6e0f81ea59a660634faa7414c1265719a6160008912a49",
+    "sizeBytes": 102361972,
+    "minSdk": 26,
+    "required": false,
+    "releaseNotes": [
+      "DeXなどで、物理キーボードの変換候補を外部画面の入力欄付近に表示できるようにしました。",
+      "候補がスマホ側に出る場合は、DualKeyの「設定 → 物理キーボード → DeX・外部画面」から、Androidのユーザー補助で「DualKey 外部画面の変換候補」を有効にしてください。"
+    ]
+  },
+  {
+    "packageName": "io.github.user03715910.dualkey",
     "versionCode": 52,
     "versionName": "0.1.49",
     "releaseDate": "2026-12-01",
