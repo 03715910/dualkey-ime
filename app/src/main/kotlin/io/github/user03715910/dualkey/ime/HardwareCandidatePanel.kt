@@ -11,6 +11,7 @@ import android.graphics.RectF
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.IBinder
+import android.os.SystemClock
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -49,7 +50,21 @@ internal class HardwareCandidatePanel(
     private var attachedToken: IBinder?=null
     private var attachedManager: WindowManager?=null
     private var attachedDisplayId: Int?=null
-    var status="idle"; private set
+    // Read by the existing local diagnostic; no typed text, editor identifier or token is retained.
+    private var lastOwnedOutcome=""
+    private var lastOwnedAt=0L
+    var status="idle"
+        private set
+        get() = if (field=="idle" && lastOwnedOutcome.isNotEmpty() && SystemClock.uptimeMillis()-lastOwnedAt<=15_000)
+            "idle, lastOwned=$lastOwnedOutcome" else field
+
+    private fun ownedOutcome(reason: String) { lastOwnedOutcome=reason; lastOwnedAt=SystemClock.uptimeMillis() }
+    private fun rejectOwned(reason: String, displayId: Int?): Anchor? {
+        dismiss()
+        status="owned editor: $reason, display=${displayId ?: -1}"
+        ownedOutcome(reason)
+        return null
+    }
 
     private fun Context.dp(value: Int)=(value*resources.displayMetrics.density).toInt()
 
@@ -84,11 +99,19 @@ internal class HardwareCandidatePanel(
 
     // Called only with our *own*, verified focused in-app field. Never fetch text from another app.
     private fun ownEditorAnchor(editor: EditText, host: View, displayId: Int): Anchor? {
-        if (!editor.isAttachedToWindow || !editor.hasWindowFocus() || !editor.isFocused || !editor.isShown ||
-            editor.display?.displayId!=displayId || editor.windowToken!=host.windowToken ||
-            editor.rootView!==host.rootView) return null
+        val rejection=when {
+            !editor.isAttachedToWindow -> "detached field"
+            !editor.hasWindowFocus() -> "unfocused field window"
+            !editor.isFocused -> "unfocused field"
+            !editor.isShown -> "hidden field"
+            editor.display?.displayId!=displayId -> "field display mismatch"
+            editor.windowToken==null || editor.windowToken!=host.windowToken -> "field token mismatch"
+            editor.rootView!==host.rootView -> "field root mismatch"
+            else -> null
+        }
+        if (rejection!=null) return rejectOwned(rejection,displayId)
         val field=Rect()
-        if (!editor.getGlobalVisibleRect(field) || field.isEmpty) return null
+        if (!editor.getGlobalVisibleRect(field) || field.isEmpty) return rejectOwned("no visible field bounds",displayId)
         // getGlobalVisibleRect is root-relative, not display-relative (notably in freeform windows).
         val origin=IntArray(2).also(host.rootView::getLocationOnScreen)
         field.offset(origin[0],origin[1])
@@ -125,6 +148,15 @@ internal class HardwareCandidatePanel(
     ) {
         val host=window.decorView
         val token=host.windowToken
+        if (localEditor!=null) {
+            val reason=when {
+                !host.isAttachedToWindow -> "detached host"
+                token==null -> "missing host token"
+                host.display==null -> "missing host display"
+                else -> null
+            }
+            if (reason!=null) { rejectOwned(reason,host.display?.displayId); return }
+        }
         if (token==null || !host.isAttachedToWindow) { dismiss(); return }
         val display=host.display ?: run { dismiss(); return }
         val displayId=display.displayId
@@ -151,7 +183,7 @@ internal class HardwareCandidatePanel(
         if (keyboardTop!=null) safe.bottom=minOf(safe.bottom,keyboardTop)
         val current=anchor?.takeIf { it.geometry.displayId==displayId && it.token==token && it.rotation==display.rotation }?.geometry
         val geometry=when {
-            localEditor!=null -> ownEditorAnchor(localEditor,host,displayId) ?: run { dismiss(); return }
+            localEditor!=null -> ownEditorAnchor(localEditor,host,displayId) ?: return
             verifiedEditor!=null -> {
                 // Caller verified this focused field's own display matches the IME. A late cursor
                 // update may refer to an earlier field: do not let it override the verified bounds.
@@ -204,7 +236,13 @@ internal class HardwareCandidatePanel(
         val plan=CandidatePlacement.place(safe.box(),geometry?.caret?.box(),geometry?.editor?.box(),
             dp(288),dp(80),dp(36),values.size,2*dp(4),if (mode!=null) dp(36) else 0,dp(25),dp(6),
             allowUnanchored=allowUnanchored) ?: run {
-                dismiss(); status="no space around editor on display=$displayId"; return
+                if (route=="editor") {
+                    val reason=if (safe.isEmpty || safe.width()<dp(80) || safe.height()<dp(44)) "insufficient safe frame"
+                        else if (geometry?.editor?.let { Rect.intersects(safe,it) }!=true) "field outside safe frame"
+                        else "no room around field"
+                    rejectOwned(reason,displayId)
+                } else { dismiss(); status="no space around editor on display=$displayId" }
+                return
             }
         val placement=plan.bounds
         val width=placement.width; val height=placement.height
@@ -215,7 +253,15 @@ internal class HardwareCandidatePanel(
         val positionSource=plan.source.name.lowercase(java.util.Locale.ROOT)
         val side=plan.side.name.lowercase(java.util.Locale.ROOT)
         fun describe(panel: View) = "attached=${panel.isAttachedToWindow}, shown=${panel.isShown}, anchor=$positionSource, display=$displayId, bounds=$bounds, route=$route, side=$side"
-        root?.let { if (frame==bounds && page==nextPage) { status=describe(it); return } }
+        fun attached(panel: View) {
+            status=describe(panel)
+            if (route=="editor") ownedOutcome(if (panel.isShown) "shown" else "added but hidden")
+        }
+        fun failed(e: RuntimeException) {
+            if (route=="editor") rejectOwned(e.javaClass.simpleName,displayId)
+            else { dismiss(); status=e.javaClass.simpleName }
+        }
+        root?.let { if (frame==bounds && page==nextPage) { attached(it); return } }
         val params=WindowManager.LayoutParams(width,height,type,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,PixelFormat.TRANSLUCENT).apply {
@@ -234,15 +280,15 @@ internal class HardwareCandidatePanel(
             else if (frame!=bounds) manager.updateViewLayout(panel,params)
             root=panel; frame=bounds; page=nextPage; attachedToken=token
             attachedManager=manager; attachedDisplayId=displayId
-            status=describe(panel)
+            attached(panel)
         } catch (e: WindowManager.BadTokenException) {
-            dismiss(); status=e.javaClass.simpleName
+            failed(e)
         } catch (e: SecurityException) {
-            dismiss(); status=e.javaClass.simpleName
+            failed(e)
         } catch (e: IllegalArgumentException) {
-            dismiss(); status=e.javaClass.simpleName
+            failed(e)
         } catch (e: WindowManager.InvalidDisplayException) {
-            dismiss(); status=e.javaClass.simpleName
+            failed(e)
         }
     }
 

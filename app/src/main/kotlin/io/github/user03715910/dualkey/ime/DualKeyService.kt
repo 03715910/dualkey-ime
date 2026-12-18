@@ -193,6 +193,7 @@ class DualKeyService : InputMethodService() {
         writer?.println("fieldId=${currentInputEditorInfo?.fieldId}")
         writer?.println("editor=${hasEditor()}, windowShown=$windowShown, editorRequested=$editorRequested, candidateHost=$candidateHostRequested")
         writer?.println("lifecycle=${lifecycleStates.joinToString(" / ")}, ownHide=$ownHidePending")
+        writer?.println("ownLocal=${CandidateEditor.status(currentInputEditorInfo,packageName)}, watched=${hardwareEditor!=null}")
         writer?.println("activeDisplays=${activeRouteDisplays.size}, verifiedRoute=${ExternalCandidateService.active?.routeStatus ?: "bridge-inactive"}")
         writer?.println("attributeToken=${window?.window?.attributes?.token!=null}, decorToken=${window?.window?.decorView?.windowToken!=null}, panel=${hardwarePanel.status}")
         if (Build.VERSION.SDK_INT>=30) writer?.println("captionVisible=${window?.window?.decorView?.rootWindowInsets?.isVisible(WindowInsets.Type.captionBar())}")
@@ -767,9 +768,10 @@ class DualKeyService : InputMethodService() {
         val info=currentInputEditorInfo
         // For our own editor, the active input connection can vouch for its actual app window.
         // No accessibility permission or arbitrary app token is needed for this case.
-        if (otherScreen && info!=null && CandidateEditor.isTarget(info,packageName)) {
-            val editor=CandidateEditor.focused(info)
-            if (editor==null) { closeHardwarePanel(releaseHost=true); return }
+        val verifiedEditor=if (otherScreen && info!=null && CandidateEditor.isTarget(info,packageName))
+            CandidateEditor.focused(info) else null
+        if (verifiedEditor!=null) {
+            val editor=verifiedEditor
             watchHardwareEditor(editor)
             releaseCandidateHost()
             val top=if (editor.display?.displayId==hostId) visibleKeyboard()?.let { view ->
