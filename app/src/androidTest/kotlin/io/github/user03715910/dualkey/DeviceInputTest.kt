@@ -1219,6 +1219,44 @@ class DeviceInputTest {
         else assertNull(controlNotification())
         letters("KYOU"); key(KeyEvent.KEYCODE_SPACE); key(KeyEvent.KEYCODE_ENTER); assertEquals("今日",inputText())
     }
+    // Send the physical modifier ACTION_DOWN, alphabet press/release and modifier ACTION_UP.
+    // Some DeX/adapters send only META_SHIFT_ON on the alphabet event.
+    private fun shiftedLetters(side: Int,text: String,reportSide: Boolean=true) {
+        val bit=if(side==KeyEvent.KEYCODE_SHIFT_RIGHT) KeyEvent.META_SHIFT_RIGHT_ON else KeyEvent.META_SHIFT_LEFT_ON
+        val start=SystemClock.uptimeMillis()
+        fun modifier(action: Int,mask: Int) {
+            instrumentation.sendKeySync(KeyEvent(start,SystemClock.uptimeMillis(),action,side,0,mask,
+                KeyCharacterMap.VIRTUAL_KEYBOARD,0,0,InputDevice.SOURCE_KEYBOARD))
+            instrumentation.waitForIdleSync()
+        }
+        modifier(KeyEvent.ACTION_DOWN,KeyEvent.META_SHIFT_ON or bit)
+        try { text.forEach { key(KeyEvent.KEYCODE_A+(it-'a'),KeyEvent.META_SHIFT_ON or (if(reportSide) bit else 0)) } }
+        finally { modifier(KeyEvent.ACTION_UP,0) }
+    }
+    @Test fun physicalShiftLettersStayLiteralInUnconvertedKanaAndResumeJapanese() {
+        letters("KANA"); assertEquals("かな",inputText())
+        shiftedLetters(KeyEvent.KEYCODE_SHIFT_LEFT,"ai")
+        assertEquals("かなAI",inputText())
+        letters("KA"); shiftedLetters(KeyEvent.KEYCODE_SHIFT_RIGHT,"co")
+        letters("CO"); key(KeyEvent.KEYCODE_ENTER)
+        assertEquals("かなAIかcoこ",inputText())
+    }
+    @Test fun physicalShiftLettersPreservePendingRomajiAndUseSideOnGenericEvents() {
+        ImeControl.request(DisplayMode.HIDDEN); await("hardware-only editor") { imeHeight()==0 }
+        letters("N"); assertEquals("n",inputText())
+        shiftedLetters(KeyEvent.KEYCODE_SHIFT_RIGHT,"ai",reportSide=false)
+        letters("K"); shiftedLetters(KeyEvent.KEYCODE_SHIFT_LEFT,"b",reportSide=false)
+        letters("NA"); key(KeyEvent.KEYCODE_ENTER)
+        assertEquals("naikBな",inputText())
+    }
+    @Test fun physicalShiftLiteralReplacesOnlyTheSelectionAndDoesNotChangeEnglishModeRules() {
+        main { editor.setText("前ご後"); editor.setSelection(1,2) }
+        shiftedLetters(KeyEvent.KEYCODE_SHIFT_RIGHT,"x"); assertEquals("前x後",inputText())
+        letters("KO"); key(KeyEvent.KEYCODE_ENTER); assertEquals("前xこ後",inputText())
+        key(KeyEvent.KEYCODE_EISU)
+        shiftedLetters(KeyEvent.KEYCODE_SHIFT_RIGHT,"a"); key(KeyEvent.KEYCODE_SPACE)
+        assertEquals("前xこA 後",inputText())
+    }
     @Test fun physicalCRowAliasesComposeInJapaneseAndPassThroughInEnglish() {
         letters("C"); assertEquals("c",inputText())
         letters("O"); assertEquals("こ",inputText())

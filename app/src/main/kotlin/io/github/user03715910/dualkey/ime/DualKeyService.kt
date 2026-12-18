@@ -141,6 +141,7 @@ class DualKeyService : InputMethodService() {
     private var variant: CompositionVariant? = null
     private var verifiedEnglishVariant: CompositionVariant? = null
     private var variantJob: Job? = null
+    private val physicalShiftLetters = PhysicalShiftLetters()
     private val consumed = mutableSetOf<Int>()
     private var inputStarted = false
     private var lastPolicy: HardwarePolicy? = null
@@ -418,6 +419,7 @@ class DualKeyService : InputMethodService() {
         val key=EditorKey(attribute.packageName,attribute.fieldId,reportedType,attribute.imeOptions)
         val owned=if (english) englishWord else displayedComposition()
         val same=restarting && inputStarted && editorKey==key
+        if (!same) physicalShiftLetters.reset()
         val rotation=rotationComposition?.takeIf { same && it.editor==key && it.expires>=SystemClock.uptimeMillis() }
         val before=if (same && !changingConfiguration && rotation==null && owned.isNotEmpty()) runCatching {
             currentInputConnection?.getTextBeforeCursor(owned.length,0)?.toString()
@@ -498,6 +500,7 @@ class DualKeyService : InputMethodService() {
     }
 
     override fun onFinishInput() {
+        physicalShiftLetters.reset()
         lifecycleState("finish")
         clearClipboardPreview()
         stopScreenshot()
@@ -1774,8 +1777,26 @@ class DualKeyService : InputMethodService() {
         if (converting) syncComposition() else showCandidates()
     }
 
+    // Freeze the editor's existing composing characters exactly as displayed (including a
+    // pending "n"). Do not flush Romaji, accept a candidate, or learn the literal letter.
+    // finishComposingText doesn't move the cursor or replace a selection in the editor.
+    private fun insertHardwareLatin(letter: Char) {
+        val connection=currentInputConnection ?: return
+        connection.beginBatchEdit()
+        try {
+            connection.finishComposingText()
+            clearState()
+            connection.commitText(letter.toString(),1)
+        } finally { connection.endBatchEdit() }
+    }
+    private fun trackHardwareShift(keyCode: Int,event: KeyEvent,pressed: Boolean) {
+        if (event.isFromSource(InputDevice.SOURCE_KEYBOARD) &&
+            (keyCode==KeyEvent.KEYCODE_SHIFT_LEFT || keyCode==KeyEvent.KEYCODE_SHIFT_RIGHT))
+            physicalShiftLetters.setDown(event.deviceId,keyCode==KeyEvent.KEYCODE_SHIFT_LEFT,pressed)
+    }
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
         if (!hasEditor()) return super.onKeyDown(keyCode,event)
+        trackHardwareShift(keyCode,event,true)
         if (event.repeatCount==0 && !KeyEvent.isModifierKey(keyCode)) restoreShowNotificationOnEditing()
         var handled=true
         when {
@@ -1866,14 +1887,23 @@ class DualKeyService : InputMethodService() {
                 val unicode=event.unicodeChar
                 if (unicode != 0 && unicode and KeyCharacterMap.COMBINING_ACCENT == 0 && !Character.isISOControl(unicode)) {
                     val physical=event.device?.let { !it.isVirtual && it.keyboardType==InputDevice.KEYBOARD_TYPE_ALPHABETIC }==true
-                    type(String(Character.toChars(unicode)),physical || visibility.mode==DisplayMode.HIDDEN)
+                    val literal=if (!english && !sensitive && !numeric && !event.isFunctionPressed && !event.isSymPressed &&
+                        event.isFromSource(InputDevice.SOURCE_KEYBOARD) && keyCode in KeyEvent.KEYCODE_A..KeyEvent.KEYCODE_Z)
+                        physicalShiftLetters.literal(event.deviceId,unicode,event.isShiftPressed,
+                            event.metaState and KeyEvent.META_SHIFT_LEFT_ON!=0,
+                            event.metaState and KeyEvent.META_SHIFT_RIGHT_ON!=0) else null
+                    if (literal!=null) insertHardwareLatin(literal)
+                    else type(String(Character.toChars(unicode)),physical || visibility.mode==DisplayMode.HIDDEN)
                 } else handled=false
             }
         }
         if (handled) { consumed += keyCode; return true }
         return super.onKeyDown(keyCode,event)
     }
-    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean = if (consumed.remove(keyCode)) true else super.onKeyUp(keyCode,event)
+    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
+        trackHardwareShift(keyCode,event,false)
+        return if (consumed.remove(keyCode)) true else super.onKeyUp(keyCode,event)
+    }
     override fun onUpdateSelection(oldSelStart: Int, oldSelEnd: Int, newSelStart: Int, newSelEnd: Int, candidatesStart: Int, candidatesEnd: Int) {
         super.onUpdateSelection(oldSelStart,oldSelEnd,newSelStart,newSelEnd,candidatesStart,candidatesEnd)
         val selection=editorSelection(newSelStart,newSelEnd)
