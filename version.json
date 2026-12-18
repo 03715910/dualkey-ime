@@ -1,17 +1,16 @@
 {
   "packageName": "io.github.user03715910.dualkey",
-  "versionCode": 56,
-  "versionName": "0.1.53",
+  "versionCode": 57,
+  "versionName": "0.1.54",
   "releaseDate": "2026-12-18",
-  "apkUrl": "https://github.com/03715910/dualkey-ime/releases/download/v0.1.53/DualKeyIME-0.1.53.apk",
+  "apkUrl": "https://github.com/03715910/dualkey-ime/releases/download/v0.1.54/DualKeyIME-0.1.54.apk",
   "websiteUrl": "https://03715910.github.io/dualkey-ime/",
-  "sha256": "2c6ff4c725e8c4a24430f8b24c59c664c745253c1222c675ed9e705a038348e6",
-  "sizeBytes": 102381036,
+  "sha256": "692ca210619f0a93beabdd3d93f7296909a47c233eeeabc0a692267fb0621bd3",
+  "sizeBytes": 102397420,
   "minSdk": 26,
   "required": false,
   "releaseNotes": [
-    "学習がオンの場合、「こーでっくす」から辞書の英字候補 codex を繰り返し選んで確定すると、以前より上位に表示されます。",
-    "「カナ/英」で辞書にある英字表記へ切り替え、自分で確定した場合も学習します。未確定の表示・取消・暗黙の確定は学習しません。",
-    "学習オフ・パスワード・プライベート入力では学習しません。保存済みの学習履歴やコピー履歴を移行・削除する変更はありません。"
+    "物理キーボードの変換候補を、入力している画面のカーソルの上に優先して表示します。余白が足りない場合は下、カーソル位置を取得できない場合は入力欄を基準にします。",
+    "DeXでは、DualKey自身のテスト入力欄はそのウィンドウに直接表示します。他のアプリでは任意のユーザー補助を使って入力先を確認し、画面を特定できないときは誤ってスマホに表示しません。変換・確定のキー操作は続けられます。"
   ]
 }
