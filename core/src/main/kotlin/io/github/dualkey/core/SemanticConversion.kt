@@ -39,6 +39,43 @@ object SemanticConversion {
         "TypeScript" to "たいぷすくりぷと",
     ).flatMap { (spelling, readings) -> readings.split(' ').map { it to spelling } }.toMap()
 
+    private fun latinToken(text: String): Boolean = text.length in 2..23 &&
+        text.all { it in 'A'..'Z' || it in 'a'..'z' } && ClipboardPrivacy.retain(text,false)
+
+    /** A tapped meaning must have been supplied by the bundled sense of a real Japanese word,
+     * not by arbitrary history, a user entry, online translation or raw letters. */
+    fun isAttestedLatinMeaning(candidate: Candidate, lexicon: JapaneseLexicon?, engine: ConversionEngine?): Boolean {
+        if (candidate.leading!=null || !latinToken(candidate.text) || candidate.reading.length !in 1..64 ||
+            lexicon==null || engine !is DictionaryConversionEngine) return false
+        val key=Personalization.normalize(candidate.reading)
+        if (!Personalization.valid(key,candidate.text)) return false
+        return (listOfNotNull(candidate.evidence)+candidate.alternatives).any { evidence ->
+            val sense=evidence.context
+            evidence.reason==CandidateReason.MEANING && evidence.source==CandidateSource.JMDICT &&
+                evidence.reading==key && sense!=null && sense.length in 1..32 &&
+                engine.bundledExact(key,sense) && lexicon.exact(Personalization.normalize(sense),24).any { it.text==candidate.text }
+        }
+    }
+
+    /** Verify a short, case-sensitive spelling without trusting input/history or sending it anywhere.
+     * JMdict translations for other Japanese senses do not become original loanword spellings. */
+    fun isAttestedLatinSpelling(reading: String, text: String, japanese: String,
+        lexicon: JapaneseLexicon?, engine: ConversionEngine? = null): Boolean {
+        if (reading.length !in 1..64 || !latinToken(text)) return false
+        val key = Personalization.normalize(reading)
+        if (!Personalization.valid(key,text)) return false
+        if (spellingAliases[key]==text) return true
+        val dictionary=engine as? DictionaryConversionEngine
+        if (dictionary?.bundledExact(key,text)==true) return true
+        if (lexicon==null || japanese!=katakana(key) || japanese==key) return false
+        val entries=lexicon.exact(key,24)
+        if (entries.none { it.text==text }) return false
+        // No arbitrary user dictionary entry or generated input-script variant is proof.
+        return dictionary?.bundledExact(key,japanese)==true || entries.any {
+            it.text==japanese && it.cost in 5000..6000
+        }
+    }
+
     fun loanwordSpellings(reading: String, japanese: String, lexicon: JapaneseLexicon?): List<Candidate> {
         val key = Personalization.normalize(reading)
         spellingAliases[key]?.let { spelling ->

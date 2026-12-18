@@ -1933,6 +1933,164 @@ class DeviceInputTest {
         key(KeyEvent.KEYCODE_ENTER)
         assertEquals("明日の会議は10時から始まります",inputText())
     }
+    // Use the public lowercase spelling actually shipped in the dictionary. No history is cleared.
+    // openEditor() rejects physical phones; all input is supplied by this fixture.
+    @Test fun hardwareLatinChoicePromotesWithHistoryButNotWhenOffOrPrivate() {
+        val app=instrumentation.targetContext.applicationContext as DualKeyApp
+        val reading="こーでっくす"; val spelling="codex"
+        fun count()=app.learning.state.value.entries.firstOrNull { it.reading==reading && it.text==spelling }?.count ?: 0
+        fun setLearning(enabled:Boolean)=runBlocking {
+            app.settings.set(Prefs.learningEnabled,enabled)
+            withTimeout(10_000) { app.settings.state.first { it.learningEnabled==enabled } }
+        }
+        // Traverse actual proposals (including initially offscreen ones), not a supplied Candidate.
+        fun choose(privateMode:Boolean=false):Int {
+            resetPunctuationEditor(options=if (privateMode) EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING else 0)
+            letters("KO"); key(KeyEvent.KEYCODE_MINUS); letters("DEKKUSU")
+            await("long vowel and small tsu typed") { inputText()==reading }
+            key(KeyEvent.KEYCODE_SPACE)
+            var rank=1
+            while (inputText()!=spelling && rank<64) { key(KeyEvent.KEYCODE_DPAD_DOWN); rank++ }
+            assertEquals("exact bundled Latin spelling must be offered",spelling,inputText())
+            key(KeyEvent.KEYCODE_ENTER)
+            await("selected spelling committed") { inputText()==spelling }
+            main { assertEquals(-1,android.view.inputmethod.BaseInputConnection.getComposingSpanStart(editor.text)) }
+            return rank
+        }
+        // Numeric measurements only, from this synthetic fixture on the guarded emulator.
+        fun report(stage:String,base:Int,rank:Int,delta:Int) {
+            instrumentation.sendStatus(2,android.os.Bundle().apply {
+                putString("dualkey_synthetic_stage",stage); putInt("baseline_rank",base)
+                putInt("visible_rank",rank); putInt("learning_count_delta",delta)
+            })
+        }
+        runBlocking { app.learning.awaitLoaded() }
+        val initial=count()
+        try {
+            setLearning(false)
+            val baseline=choose()
+            SystemClock.sleep(400); report("baseline_off",baseline,baseline,count()-initial)
+            assertTrue("Unlearned spelling should not be first: baseline=$baseline",baseline>1)
+            assertEquals(initial,count())
+            setLearning(true)
+            repeat(3) { i ->
+                // choose() measures the rank BEFORE confirming; i=2 therefore probes exactly two prior choices.
+                val rank=choose()
+                await("one record per explicit choice") { count()==initial+i+1 }
+                report("after_${i}_prior_choices",baseline,rank,count()-initial)
+                if (i>=2) assertEquals("With $i prior choices: baseline=$baseline, actual=$rank",1,rank)
+            }
+            val privateRank=choose(privateMode=true)
+            SystemClock.sleep(400); report("private",baseline,privateRank,count()-initial)
+            assertEquals("Private editor: baseline=$baseline, actual=$privateRank",baseline,privateRank)
+            assertEquals(initial+3,count())
+            setLearning(false)
+            val offRank=choose()
+            SystemClock.sleep(400); report("off_again",baseline,offRank,count()-initial)
+            assertEquals("Learning off: baseline=$baseline, actual=$offRank",baseline,offRank)
+            assertEquals(initial+3,count())
+        } finally { setLearning(false) }
+    }
+
+    @Test fun scriptCycleOfflineSpellingLearnsOnExplicitCommitOnly() {
+        val app=instrumentation.targetContext.applicationContext as DualKeyApp
+        val reading="こーでっくす"; val spelling="codex"
+        fun count()=app.learning.state.value.entries.firstOrNull { it.reading==reading && it.text==spelling }?.count ?: 0
+        fun preview() {
+            resetPunctuationEditor()
+            letters("KO"); key(KeyEvent.KEYCODE_MINUS); letters("DEKKUSU")
+            await("reading typed") { inputText()==reading }
+            clickLabel("カナ/英"); await("katakana preview") { inputText()=="コーデックス" }
+            clickLabel("カナ/英"); await("bundled offline spelling preview") { inputText()==spelling }
+        }
+        runBlocking {
+            app.learning.awaitLoaded(); app.settings.set(Prefs.learningEnabled,true)
+            withTimeout(10_000) { app.settings.state.first { it.learningEnabled } }
+        }
+        val initial=count()
+        try {
+            preview()
+            key(KeyEvent.KEYCODE_ESCAPE)
+            await("preview canceled") { inputText()==reading }
+            SystemClock.sleep(400); assertEquals("no observation on cancel",initial,count())
+            preview()
+            letters("A")
+            await("typing continues after implicit commit") { inputText()=="codexあ" }
+            SystemClock.sleep(400); assertEquals("no observation on implicit commit",initial,count())
+            preview()
+            assertEquals("no observation before explicit confirmation",initial,count())
+            key(KeyEvent.KEYCODE_ENTER)
+            await("confirmed offline variant recorded") { inputText()==spelling && count()==initial+1 }
+            main { assertEquals(-1,android.view.inputmethod.BaseInputConnection.getComposingSpanStart(editor.text)) }
+        } finally { runBlocking { app.settings.set(Prefs.learningEnabled,false) } }
+    }
+
+    @Test fun flickLatinCandidateSelectedFromActualGridLearnsOnce() {
+        val app=instrumentation.targetContext.applicationContext as DualKeyApp
+        runBlocking {
+            app.learning.awaitLoaded(); app.settings.set(Prefs.learningEnabled,true)
+            withTimeout(10_000) { app.settings.state.first { it.learningEnabled } }
+        }
+        val reading="こーでっくす"; val spelling="codex"
+        fun count()=app.learning.state.value.entries.firstOrNull { it.reading==reading && it.text==spelling }?.count ?: 0
+        val initial=count()
+        try {
+            resetPunctuationEditor()
+            // こ, ー, て→で, つ→っ, く, す through the real Japanese flick layout.
+            touch(rect("か行"),dy=100); touch(rect("わ行"),dx=100)
+            touch(rect("た行"),dx=100); touch(rect("小゛゜"))
+            touch(rect("た行"),dy=-100); touch(rect("小゛゜"))
+            touch(rect("か行"),dy=-100); touch(rect("さ行"),dy=-100)
+            await("actual flick reading") { inputText()==reading }
+            clickLabel("一覧")
+            // Expansion retains the small result set, then asynchronously replaces it with a full
+            // result set. Fast repeated accessibility page-scrolls can skip rows on a narrow phone.
+            // Visit actual RecyclerView rows in order and click only a real node with the exact spelling.
+            fun grid()=findNode { it.contentDescription?.toString()=="変換候補の一覧" }
+            val numbered=Regex("^候補 (\\d+)：(.*)$")
+            val seen=sortedSetOf<Int>()
+            var clicked=false
+            fun inspect() {
+                findNode { node ->
+                    val label=numbered.matchEntire(node.contentDescription?.toString().orEmpty())
+                    if (label!=null) {
+                        val n=label.groupValues[1].toInt()
+                        if (node.isVisibleToUser) seen.add(n)
+                        if (label.groupValues[2]==spelling) {
+                            if (node.isVisibleToUser) clicked=node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                            else node.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SHOW_ON_SCREEN.id)
+                        }
+                    }
+                    clicked
+                }
+            }
+            await("actual expanded grid is populated") {
+                grid()!=null && findNode { numbered.matches(it.contentDescription?.toString().orEmpty()) }!=null
+            }
+            val until=SystemClock.uptimeMillis()+18_000
+            var row=0
+            while (!clicked && row<30 && SystemClock.uptimeMillis()<until) {
+                inspect()
+                if (clicked) break
+                val targetRow=row++
+                val positioned=grid()?.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_TO_POSITION.id,
+                    android.os.Bundle().apply {
+                        putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_ROW_INT,targetRow)
+                        putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_COLUMN_INT,0)
+                    })==true
+                if (!positioned) grid()?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+                val settleUntil=SystemClock.uptimeMillis()+450
+                while (!clicked && SystemClock.uptimeMillis()<settleUntil) { SystemClock.sleep(60); inspect() }
+                val rows=grid()?.collectionInfo?.rowCount ?: -1
+                if (!clicked && rows>0 && row>=rows) break
+            }
+            assertTrue("Actual ALL grid did not expose a clickable lowercase codex; observed ranks=$seen",clicked)
+            await("flick prediction committed") { inputText()==spelling }
+            await("only confirmed spelling learned") { count()==initial+1 }
+            main { assertEquals(-1,android.view.inputmethod.BaseInputConnection.getComposingSpanStart(editor.text)) }
+        } finally { runBlocking { app.settings.set(Prefs.learningEnabled,false) } }
+    }
+
     @Test fun learnedChoiceMovesToTopAndIsIgnoredInPrivateEditors() {
         val app=instrumentation.targetContext.applicationContext as DualKeyApp
         runBlocking {

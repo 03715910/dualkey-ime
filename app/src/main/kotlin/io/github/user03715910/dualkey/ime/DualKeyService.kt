@@ -103,6 +103,7 @@ class DualKeyService : InputMethodService() {
     private var revision = 0L
     private var translationJob: Job? = null
     private var variant: CompositionVariant? = null
+    private var verifiedEnglishVariant: CompositionVariant? = null
     private var variantJob: Job? = null
     private val consumed = mutableSetOf<Int>()
     private var inputStarted = false
@@ -535,7 +536,7 @@ class DualKeyService : InputMethodService() {
         clipboardShowing=false
         revision++; translationJob?.cancel(); translationJob=null; variantJob?.cancel(); variantJob=null; ui?.hideTranslation(keepSymbols)
     }
-    private fun resetVariant() { variantJob?.cancel(); variantJob=null; variant=null }
+    private fun resetVariant() { variantJob?.cancel(); variantJob=null; variant=null; verifiedEnglishVariant=null }
     private fun clearState() {
         compositionRestoreJob?.cancel(); compositionRestoreJob=null
         rotationComposition=null; composingEnd=null
@@ -852,6 +853,7 @@ class DualKeyService : InputMethodService() {
                     return if (word.text in expressions.words[reading].orEmpty() ||
                         word.evidence?.reason in setOf(CandidateReason.EXPRESSION_EXACT, CandidateReason.EXPRESSION_MEANING) ||
                         word.text in SemanticConversion.equivalents(semantic,word.reading,word.reading) ||
+                        SemanticConversion.isAttestedLatinMeaning(word,semantic,engine) ||
                         PhrasePrediction.candidates(word.reading,false).any { it.text == word.text }) listOf(word) else emptyList()
                 }
                 val groups=choices.map(::units)
@@ -899,11 +901,12 @@ class DualKeyService : InputMethodService() {
                 stage?.hasAcceptedParts==true || choice?.leading!=null -> Candidate(displayedComposition(),composer.reading)
                 else -> choice ?: Candidate(composer.reading,composer.reading)
             }
-            val learned=stage?.accepted.orEmpty()+listOfNotNull(choice?.takeIf { it.leading==null })
+            val learnVariant=variant!=null && variant===verifiedEnglishVariant
+            val learned=if (learnVariant) listOf(candidate) else stage?.accepted.orEmpty()+listOfNotNull(choice?.takeIf { it.leading==null })
             val previous=committedTail?.takeIf { validTail(it,displayedComposition()) }
             if (commitCandidateText(candidate.text,placeInsidePair && variant==null && converting && selected in candidateRecords.indices)) {
                 if (variant?.googlePowered==true) committedTail=null
-                else confirmed(candidate,previous,learn && variant==null && learned.isNotEmpty(),learned)
+                else confirmed(candidate,previous,learn && (variant==null || learnVariant) && learned.isNotEmpty(),learned)
             }
         }
         resetVariant(); composer.clear(); resetConversion(); refreshCandidates()
@@ -1958,14 +1961,17 @@ class DualKeyService : InputMethodService() {
         val japanese=if (converting) displayedComposition()
             else conversion.candidates(reading,false,2).firstOrNull()?.text ?: reading
         val request=variant?.takeIf { it.reading==reading }?.next() ?: CompositionVariant.start(reading,japanese)
-        variant=request; resetConversion(); syncComposition()
+        verifiedEnglishVariant=null; variant=request; resetConversion(); syncComposition()
         if (request.script!=CompositionScript.ENGLISH) return
         val inputSession=session; val inputRevision=revision
         fun current() = variant===request && session==inputSession && revision==inputRevision && inputStarted && !sensitive
         variantJob=scope.launch {
             try {
                 val lexicon=app.semanticDictionary.lexicon.value ?: withTimeoutOrNull(3000) { app.semanticDictionary.lexicon.first { it!=null } }
-                val word=withContext(Dispatchers.Default) { SemanticConversion.english(lexicon,request.reading,request.japanese) }
+                val (word,verified)=withContext(Dispatchers.Default) {
+                    val value=SemanticConversion.english(lexicon,request.reading,request.japanese)
+                    value to (value!=null && SemanticConversion.isAttestedLatinSpelling(request.reading,value,request.japanese,lexicon,conversion))
+                }
                 if (!current()) return@launch
                 if (word==null && !translator.ready()) {
                     if (current()) Toast.makeText(this@DualKeyService,"この文章の英語変換には「設定 → 翻訳」のモデル取得が必要です。もう一度押すとひらがなへ戻ります。",Toast.LENGTH_LONG).show()
@@ -1974,6 +1980,7 @@ class DualKeyService : InputMethodService() {
                 val translated=word ?: withTimeout(15_000) { translator.translate(request.japanese,true) }
                 if (current() && translated.isNotBlank() && translated.length<=5000) {
                     variant=request.copy(text=translated,googlePowered=word==null)
+                    verifiedEnglishVariant=if (verified) variant else null
                     syncComposition()
                 }
             } catch (cancelled: CancellationException) { throw cancelled }

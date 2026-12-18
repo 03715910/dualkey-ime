@@ -345,10 +345,12 @@ class DictionaryConversionEngine(
         return result
     }
 
-    fun knownChoice(reading: String,text: String,semantic: JapaneseLexicon?=null): Boolean =
-        text in user()[reading].orEmpty() || synchronized(known) {
+    internal fun bundledExact(reading: String,text: String): Boolean = synchronized(known) {
         text in known.getOrPut(reading) { lexicon.exact(reading,10000).map { it.text }.toSet() }
-    } || SemanticConversion.loanwordMatches(reading,0,semantic).any { it.end==reading.length && it.word.text==text }
+    }
+
+    fun knownChoice(reading: String,text: String,semantic: JapaneseLexicon?=null): Boolean =
+        text in user()[reading].orEmpty() || bundledExact(reading,text) || SemanticConversion.loanwordMatches(reading,0,semantic).any { it.end==reading.length && it.word.text==text }
 
     fun reconvert(text: String, generate: (String) -> List<Candidate>): List<Candidate> =
         JapaneseReconversion.candidates(text, lexicon, user(), generate)

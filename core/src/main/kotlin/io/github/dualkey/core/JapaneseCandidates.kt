@@ -97,8 +97,36 @@ object JapaneseCandidates {
         val scriptFallback = if (counters.isEmpty() && key.length > 2) raw.asReversed() else raw
         val leadingJapanese = (trusted + directWords).firstOrNull()?.text ?: key
         val spellings = SemanticConversion.loanwordSpellings(key, leadingJapanese, semantic)
+        val meaningCandidates = SemanticConversion.suggestions(key, leadingJapanese, semantic)
+        // The legacy rank operates within each source. It cannot move a frequently chosen
+        // JMdict spelling or alias above Japanese words. Compare actual current candidates only.
+        val learnedSpelling = if (historyForKey.isEmpty() || trusted.isNotEmpty()) null else {
+            val candidates = (spellings + meaningCandidates + group(CandidateReason.DICTIONARY_EXACT))
+            val winner = candidates.asSequence().mapNotNull { cand ->
+                val choice=historyForKey[cand.text] ?: return@mapNotNull null
+                if (Personalization.recentUses(choice,now)<2 ||
+                    !SemanticConversion.isAttestedLatinSpelling(key,cand.text,leadingJapanese,semantic,engine)) null
+                else cand to choice
+            }.maxWithOrNull(compareBy<Pair<Candidate,LearnedChoice>> { Personalization.recentUses(it.second,now) }
+                .thenBy { it.second.lastUsed })
+            if (winner==null) null else {
+                val (candidate,choice) = winner
+                val uses = Personalization.recentUses(choice,now)
+                // Keep a stronger established Japanese/symbol preference; ties go to the
+                // more recent confirmation. No additive scoring of the same confirmation.
+                val stronger=(directWords.asSequence()+raw.asSequence()+exactAlias.asSequence()+symbol.asSequence()).any {
+                    val rival=historyForKey[it.text]
+                    rival!=null && rival.text!=choice.text && (Personalization.recentUses(rival,now)>uses ||
+                        Personalization.recentUses(rival,now)==uses && rival.lastUsed>=choice.lastUsed)
+                }
+                if (stronger) null else Candidate(candidate.text,key,evidence=CandidateEvidence(
+                    CandidateReason.LOANWORD_SPELLING,candidate.evidence!!.source,key)).withAlternative(candidate)
+                    .withEvidence(listOf(CandidateEvidence(CandidateReason.LEARNED,CandidateSource.HISTORY,key,choice=choice)))
+            }
+        }
         val wordsBeforeScripts = if (key.length > 2) 8 else directWords.size
         val direct = mergeCandidates(buildList {
+            if (learnedSpelling!=null) add(learnedSpelling)
             if (showScriptsEarly && directHead.isEmpty()) addAll(scriptFallback.take(1))
             if (spellings.isEmpty()) addAll(directHead) else {
                 addAll(directHead.take(1))
@@ -123,11 +151,11 @@ object JapaneseCandidates {
         val contextualPrefixes = contextual.filter { it.reading != key }.map { candidate ->
             candidate.copy(evidence = candidate.evidence?.copy(matchedLength = key.length))
         }
-        val meanings = Personalization.rank(SemanticConversion.suggestions(key, leadingJapanese, semantic), historyForKey, now)
+        val meanings = Personalization.rank(meaningCandidates, historyForKey, now)
         val emotional = findExpressions(key, prediction, count, expressions, emoji, face, directWords, wholePrefixes,
             historyForKey, now)
         val head = if (prediction && phrasePrefixes.isNotEmpty())
-            mergeCandidates(directHead.take(2) + phrasePrefixes.take(2) + direct.take(5)) else direct.take(5)
+            mergeCandidates(listOfNotNull(learnedSpelling) + directHead.take(2) + phrasePrefixes.take(2) + direct.take(5)) else direct.take(5)
         val leading = head.take(2)
         val learnedPrefixes = if (prediction && key.length >= 2 && history.isNotEmpty()) {
             learnedPrefixes(key, history, leading.map { it.text }.toSet(), contextualPrefixes,
@@ -188,7 +216,7 @@ object JapaneseCandidates {
                     it.evidence?.reason in setOf(CandidateReason.DICTIONARY_EXACT, CandidateReason.SEGMENTED) &&
                     rankCost(it) <= bestCost + 800)
             }.size
-            val insertion = if (matched.isEmpty() && trusted.isEmpty()) 0 else competitive.coerceIn(1, 5)
+            val insertion = if (matched.isEmpty() && trusted.isEmpty() && learnedSpelling==null) 0 else competitive.coerceIn(1, 5)
             (all.take(insertion) + partial + all.drop(insertion)).take(count)
         }
         val ranked = if (learnedPrefixes.isEmpty()) limited else {
