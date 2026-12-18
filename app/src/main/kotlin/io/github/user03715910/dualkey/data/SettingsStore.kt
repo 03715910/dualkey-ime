@@ -113,7 +113,12 @@ class SettingsStore(private val context: Context, scope: CoroutineScope) {
         }
     } }
     suspend fun awaitLoaded() { ready.await() }
-    suspend fun <T> set(key: Preferences.Key<T>, value: T) { context.store.edit { it[key] = value } }
+    suspend fun <T> set(key: Preferences.Key<T>, value: T) { context.store.edit {
+        // A disabled control must not replay an old command on re-enable or process restart.
+        if (key==Prefs.visibilityNotification && (value==false || it[Prefs.visibilityNotification]==false))
+            it.remove(Prefs.pendingNotificationDisplay)
+        it[key]=value
+    } }
     suspend fun setDisplayShortcut(value: ToggleShortcut) {
         require(value.valid)
         context.store.edit { it[Prefs.displayShortcutKey]=value.key; it[Prefs.displayShortcutModifiers]=value.modifiers }
