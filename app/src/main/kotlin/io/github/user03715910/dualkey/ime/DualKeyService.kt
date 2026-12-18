@@ -127,6 +127,7 @@ class DualKeyService : InputMethodService() {
     private var dismissedPreview=-1L
     private var observedMedia=-1L
     private var observedText=-1L
+    private val pendingText=mutableSetOf<Pair<Long,String>>()
     private var selectionEpoch=0L
     private data class EditorSelection(val start: Int,val end: Int) {
         val length get() = kotlin.math.abs(start-end)
@@ -1144,9 +1145,19 @@ class DualKeyService : InputMethodService() {
             captureClipboardMedia(data)
             return
         }
-        if (timestamp==observedText) return
-        observedText=timestamp
-        clipboardText(data)?.let { (text,sensitiveClip) -> app.clipboard.add(text,sensitiveClip) }
+        val (text,markedSensitive)=clipboardText(data) ?: return
+        if (!ClipboardPrivacy.retain(text,markedSensitive)) return
+        if (timestamp==observedText && app.clipboard.current().any { it.text==text }) return
+        val token=timestamp to text
+        if (!pendingText.add(token)) return
+        scope.launch {
+            try {
+                // A failed read/write must remain eligible at the next ordinary capture.
+                if (app.clipboard.add(text,markedSensitive) {
+                        !getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked
+                    }?.await()==true) observedText=timestamp
+            } finally { pendingText.remove(token) }
+        }
     }
 
     private fun captureClipboardMedia(clip: ClipData) {

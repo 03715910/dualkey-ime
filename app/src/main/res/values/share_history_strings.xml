@@ -1,0 +1,7 @@
+<resources>
+    <string name="share_history_label">DualKeyの履歴に保存</string>
+    <string name="share_history_question">この共有テキストを「最近のコピー」に保存しますか？\n\n%1$s</string>
+    <string name="share_history_confirm">保存する</string>
+    <string name="share_history_saved">DualKeyの履歴に保存しました</string>
+    <string name="share_history_not_saved">保存できませんでした。履歴設定または内容の保護条件を確認してください。</string>
+</resources>

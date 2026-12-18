@@ -105,12 +105,12 @@ class ClipboardHistoryPersistenceTest {
                 // Force AtomicFile.startWrite to fail without changing the existing history.
                 val blockedWrite=File(file.path+".new")
                 assertTrue(blockedWrite.mkdir())
-                store.record(added)
+                assertEquals(false,store.add(added,false)?.await())
                 assertEquals(listOf(pinned,recent),store.current().map { it.text })
                 assertEquals(original,file.readText())
 
                 assertTrue(blockedWrite.delete())
-                store.record(added)
+                assertEquals(true,store.add(added,false)?.await())
                 assertEquals(listOf(pinned,added,recent),store.current().map { it.text })
             }
             withStore(context) { store ->
@@ -131,6 +131,20 @@ class ClipboardHistoryPersistenceTest {
                 file.writeText(validHistory(System.currentTimeMillis()).toString())
                 store.record(added)
                 assertEquals(listOf(pinned,added,recent),store.current().map { it.text })
+            }
+        }
+    }
+
+    @Test fun permissionLostAtCommitDoesNotWriteHistory() = runBlocking {
+        withHistory { context,file ->
+            val original=validHistory(System.currentTimeMillis()).toString()
+            file.writeText(original)
+            withStore(context) { store ->
+                store.awaitHistory()
+                var checks=0
+                assertEquals(false,store.add(added,false) { ++checks==1 }?.await())
+                assertEquals(listOf(pinned,recent),store.current().map { it.text })
+                assertEquals(original,file.readText())
             }
         }
     }

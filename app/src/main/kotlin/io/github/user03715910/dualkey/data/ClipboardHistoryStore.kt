@@ -153,23 +153,27 @@ class ClipboardHistoryStore(context: Context,private val scope: CoroutineScope,p
         }
     }
 
-    private fun updateHistory(change: (List<ClipboardEntry>)->List<ClipboardEntry>): Job {
+    private fun updateHistory(canCommit: () -> Boolean = { true }, change: (List<ClipboardEntry>)->List<ClipboardEntry>): Deferred<Boolean> {
         val generation=clears.value.generation
-        return scope.launch(Dispatchers.IO) {
+        return scope.async(Dispatchers.IO) {
             loaded.await()
             mutex.withLock {
-                if (generation!=clears.value.generation || !settings.state.value.clipboardHistory) return@withLock
-                if (!applyPendingClear() || generation!=clears.value.generation || !readHistory()) return@withLock
+                if (generation!=clears.value.generation || !settings.state.value.clipboardHistory || !canCommit()) return@withLock false
+                if (!applyPendingClear() || generation!=clears.value.generation || !readHistory()) return@withLock false
                 val previous=snapshot.value
                 val updated=change(previous)
-                if (updated!=previous && persistHistory(updated)) snapshot.value=updated
+                if (!settings.state.value.clipboardHistory || generation!=clears.value.generation || !canCommit()) return@withLock false
+                if (updated==previous) return@withLock true
+                if (!persistHistory(updated)) return@withLock false
+                snapshot.value=updated
+                true
             }
         }
     }
 
-    fun add(text: String,sensitive: Boolean): Job? {
+    fun add(text: String,sensitive: Boolean,canCommit: () -> Boolean = { true }): Deferred<Boolean>? {
         if (!settings.state.value.clipboardHistory || !ClipboardPrivacy.retain(text,sensitive)) return null
-        return updateHistory { entries ->
+        return updateHistory(canCommit) { entries ->
             if (entries.any { it.text==text && it.pinned }) return@updateHistory entries
             val now=System.currentTimeMillis()
             val recent=unexpired(entries,now).filterNot { it.text==text }
