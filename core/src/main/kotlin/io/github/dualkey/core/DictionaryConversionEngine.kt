@@ -25,6 +25,7 @@ class DictionaryConversionEngine(
         val startsWithParticle: Boolean = false, val styleCost: Int = 0,
         val supplemental: Boolean = false,
         val first: Head? = null, val phrase: Head? = null,
+        val shortPast: Boolean = false,
     ) {
         val rankCost get() = wordCost + connectionCost + styleCost - learningDiscount
     }
@@ -65,6 +66,30 @@ class DictionaryConversionEngine(
 
     override fun candidates(reading: String, prediction: Boolean, limit: Int): List<Candidate> =
         JapaneseCandidates.generate(reading, prediction, limit, this).all
+
+    // An adjacent, already confirmed particle should connect to the new reading
+    // just as it does inside a single composition. Only its grammatical class is used;
+    // no surrounding editor text, history, or remote service is required.
+    private val terminalParticles by lazy {
+        listOf("から","まで","より","って","に","を","が","は","へ","で","と","も","の").associateWith { key ->
+            lexicon.exact(key).filter { it.text == key && it.right in 268..433 }.minByOrNull { it.cost }?.right
+        }
+    }
+
+    internal fun confirmedParticleRight(context: Candidate?): Int {
+        if (!lexicon.hasBundledPos || context == null || !NextWordPrediction.validContext(context.text)) return 0
+        context.evidence?.rightPos?.let { return if (it in 268..433) it else 0 }
+        // Literal/manual candidates may lack POS. Infer only an explicit particle
+        // separated from a written word; don't parse the end of arbitrary kana names.
+        val surface = context.text
+        val ending = terminalParticles.keys.firstOrNull { part ->
+            if (!surface.endsWith(part)) false else {
+                val i = surface.length - part.length
+                i == 0 || surface[i-1] in '一'..'龯' || surface[i-1] in 'ァ'..'ヺ' || surface[i-1] == 'ー'
+            }
+        } ?: return 0
+        return terminalParticles[ending] ?: 0
+    }
 
     private fun inflectedSpellingPenalty(reading: String, word: LexiconWord,
         lemmas: MutableMap<String, List<LexiconWord>>): Int {
@@ -116,6 +141,13 @@ class DictionaryConversionEngine(
         }
         val dictionary = user()
         val result = ArrayList<Candidate>()
+        // Mozc has indexed compounds as single edges, but its standalone word cost
+        // can lose to a one-kana verb stem + unrelated noun. Prefer an attested
+        // multi-kanji compound when the entry spans POS classes (e.g. 指示+文).
+        fun compoundCost(word: LexiconWord, length: Int): Int =
+            if (lexicon.hasBundledPos && length >= 4 && word.left in 1841..1919 &&
+                word.right in 1841..1919 && word.left != word.right && word.text.length >= 3 &&
+                word.text.all { it in '一'..'龯' }) -1500 else 0
         val source = CandidateSource.JAPANESE_LEXICON
         fun addWord(word: LexiconWord, reason: CandidateReason, reading: String = input, prefix: Path? = null,
             addedLength: Int = 0, origin: CandidateSource = source) {
@@ -127,7 +159,7 @@ class DictionaryConversionEngine(
             result += Candidate((prefix?.text ?: "") + word.text, reading, CandidateKind.WORD,
                 CandidateEvidence(reason, origin, reading, input.length, wordCost, connection, completion,
                     leftPos = if (prefix == null || prefix.text.isEmpty()) word.left else prefix.left, rightPos = word.right,
-                    styleCost = prefix?.styleCost ?: 0))
+                    styleCost = (prefix?.styleCost ?: 0) + if (reason == CandidateReason.DICTIONARY_EXACT) compoundCost(word,input.length) else 0))
         }
         // Read exact entries independently of the lattice beam and prefix lookup budgets.
         lexicon.exact(input, 10000).forEach { addWord(it, CandidateReason.DICTIONARY_EXACT) }
@@ -200,7 +232,7 @@ class DictionaryConversionEngine(
                 // when the same span has a normal grammatical spelling.
                 val styleCost = (if (finish in functionWordEnds && word.text != reading &&
                     word.text == SemanticConversion.katakana(reading)) 3000 else 0) +
-                    inflectedSpellingPenalty(reading, word, lemmas)
+                    inflectedSpellingPenalty(reading, word, lemmas) + compoundCost(word, finish - start)
                 val katakanaHomophone = finish in predicateEnds && word.left in 1851..1935 &&
                     word.text == SemanticConversion.katakana(reading)
                 for (parent in parents) {
@@ -218,7 +250,11 @@ class DictionaryConversionEngine(
                         parent.weak || strayDigit,
                         (parent.learningDiscount + discount).coerceAtMost(400), if (start == 0) word.left else parent.left,
                         parent.startsWithParticle || startsWithParticle, parent.styleCost + styleCost + grammarCost,
-                        parent.supplemental || origin == CandidateSource.JMDICT, parent.first, parent.phrase)
+                        parent.supplemental || origin == CandidateSource.JMDICT, parent.first, parent.phrase,
+                        // A single-kana verb + strongly connected past auxiliary is a
+                        // complete inflection, not an accidental two-character split.
+                        lexicon.hasBundledPos && input.length == 2 && start == 1 && finish == 2 &&
+                            parent.right in 434..1839 && word.left in 140..145 && word.text == reading && transition <= 1500)
                     if (includeLeading && finish < input.length) {
                         val startsPhrase = start == 0 && !startsWithParticle ||
                             parent.first == null && parent.startsWithParticle && start <= 4 && !parent.unknown && word.left > 433
@@ -241,7 +277,7 @@ class DictionaryConversionEngine(
         }
         val fullPaths = best(states.last(), beam * 2)
         for (path in fullPaths) {
-            val weak = path.weak || path.unknown || input.length <= 2
+            val weak = path.weak || path.unknown || input.length <= 2 && !path.shortPast
             val reason = if (weak) CandidateReason.WEAK_SEGMENT else CandidateReason.SEGMENTED
             val connection = path.connectionCost + lexicon.transition(path.right, 0)
             result += Candidate(path.text, input, if (weak) CandidateKind.RELATED else CandidateKind.WORD,

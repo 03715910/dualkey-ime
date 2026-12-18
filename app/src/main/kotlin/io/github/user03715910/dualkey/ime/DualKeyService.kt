@@ -34,7 +34,7 @@ class DualKeyService : InputMethodService() {
         val dictionary: Map<String, List<String>>, val engine: ConversionEngine, val learning: LearningSnapshot,
         val semantic: JapaneseLexicon?,val symbols: Map<String,List<String>>,val context: Candidate?,
         val expressions: ExpressionCandidates,val emoji: Boolean,val face: Boolean,
-        val includeLeading: Boolean, val previousRight: Int)
+        val includeLeading: Boolean, val previousRight: Int, val manualHead: String?, val preserveRemainder: Boolean)
     private var conversionSession: ConversionSession? = null
     private var candidateQuery: CandidateQuery? = null
     private var candidateJob: Job? = null
@@ -544,6 +544,7 @@ class DualKeyService : InputMethodService() {
         candidateJob?.cancel(); candidateQuery=null; candidateLoading=false; requestedReading=""; requestedLimit=0
         invalidateTranslation(); resetVariant(); composer.clear(); englishWord=""; candidates=emptyList(); candidateRecords=emptyList(); candidateLists=CandidateLists(); resetConversion()
         ui?.googleComposition(null)
+        ui?.conversionRange(null,null)
         ui?.candidates(CandidateLists(),-1,{})
     }
     private fun resetConversion() { selected=-1; converting=false; hardwareCandidates=false; conversionSession=null }
@@ -556,7 +557,14 @@ class DualKeyService : InputMethodService() {
         syncComposition()
     }
 
+    private fun resizeConversion(step: Int) {
+        if (!hasEditor() || !converting || sensitive || !japaneseConversionAllowed ||
+            variant!=null || conversionSession?.resizePrefix(step)!=true) return
+        hardwareMode=CandidateMode.ALL
+        refreshConversionStep()
+    }
     private fun cancelConversionStep() {
+        if (conversionSession?.cancelPrefix()==true) { refreshConversionStep(); return }
         val choice=conversionSession?.undo()
         if (choice!=null) refreshConversionStep(choice)
         else { resetConversion(); syncComposition() }
@@ -566,21 +574,22 @@ class DualKeyService : InputMethodService() {
         continuationCandidates=false
         if (japaneseConversionAllowed && !english && !composer.isEmpty &&
             (converting || settings.japanesePrediction && (!hardwareComposition || hardwarePredictionOpen))) {
-            val reading=conversionSession?.remainingReading ?: composer.reading
+            val manualHead=conversionSession?.selectedPrefix
+            val reading=manualHead ?: conversionSession?.remainingReading ?: composer.reading
             val accepted=conversionSession?.lastAccepted
             if (requestedReading!=reading) { requestedReading=reading; requestedLimit=maxOf(64,settings.candidateCount) }
-            val query=CandidateQuery(reading,if (converting && accepted==null) composer.alternateReading else null,
+            val query=CandidateQuery(reading,if (converting && accepted==null && manualHead==null) composer.alternateReading else null,
                 !converting && predictionsAllowed && settings.japanesePrediction,
                 maxOf(settings.candidateCount,requestedLimit),settings.dictionary,conversion,
                 if (app.settings.isLoaded && settings.learningEnabled && learningAllowed) app.learning.state.value else LearningSnapshot(),
                 app.semanticDictionary.lexicon.value,app.symbols.entries.value,
                 (accepted ?: committedTail?.word).takeIf { contextAllowed },
                 app.expressions.entries.value,settings.emojiPrediction,settings.facePrediction,
-                converting,accepted?.evidence?.rightPos ?: 0)
+                converting && manualHead==null,accepted?.evidence?.rightPos ?: 0,manualHead,conversionSession?.preserveRemainder==true)
             if (candidateQuery!=query || (converting && candidateLoading)) {
                 val retain=candidateQuery?.let { it.reading==query.reading && it.alternateReading==query.alternateReading &&
                     it.prediction==query.prediction && it.includeLeading==query.includeLeading &&
-                    it.previousRight==query.previousRight }==true
+                    it.previousRight==query.previousRight && it.preserveRemainder==query.preserveRemainder }==true
                 candidateJob?.cancel(); candidateQuery=query; candidateLoading=false
                 if (converting && query.limit<=100) {
                     // Space/Enter stays ordered even when pressed immediately after typing.
@@ -621,6 +630,19 @@ class DualKeyService : InputMethodService() {
             includeLeading=includeLeading,previousRight=query.previousRight,
         )
         val primary=generate(query.reading,query.includeLeading)
+        query.manualHead?.let { head ->
+            // Constrain the whole candidate to the selected source prefix. Never consume
+            // the suffix or convert an already-shortened leading suggestion as if it were exact.
+            val normalized=Personalization.normalizeComposition(head)
+            val choices=(primary.exact+primary.all).asSequence()
+                .filter { it.leading==null && it.directlyMatches(head) }
+                .plus(Candidate(head,normalized))
+                .distinctBy { it.text }.take(query.limit)
+                .map { it.copy(leading=LeadingSpan(normalized)) }.toList()
+            return CandidateLists(all=choices,exact=choices)
+        }
+        if (query.preserveRemainder)
+            return ConversionSession.withLiteralRemainderFirst(primary,query.reading,query.limit)
         val alternative=query.alternateReading?.let { generate(it,false) } ?: return primary
         fun combine(base: List<Candidate>) = mergeCandidates(
             base.take(3)+alternative.exact.take(3)+base.drop(3)+alternative.exact.drop(3)
@@ -654,6 +676,8 @@ class DualKeyService : InputMethodService() {
         val inlineSelection=if (candidateRecords===shown.all) selected else candidateRecords.getOrNull(selected)?.let { choice ->
             shown.all.indexOfFirst { it.text==choice.text && it.leading==choice.leading }
         } ?: -1
+        val range=conversionSession?.takeIf { converting && !sensitive && !english && variant==null && it.canResize }
+        ui?.conversionRange(range?.remainingReading,range?.selectedPrefix,range?.canShorten==true)
         ui?.candidates(shown,inlineSelection,{ candidate ->
             if (session==editorSession && candidateLists===shown) commitCandidate(candidate)
         },canExpand,candidateLoading,reading)
@@ -688,6 +712,7 @@ class DualKeyService : InputMethodService() {
             reconversion!=null -> "再変換候補"
             continuationCandidates -> "続きの予測"
             hardwarePredictionOpen -> "入力中の予測"
+            conversionSession?.selectedPrefix!=null -> "変換範囲：〔${conversionSession?.selectedPrefix}〕"
             else -> "変換候補"
         }
         val mode=hardwareMode.takeUnless { continuationCandidates || reconversion!=null }
@@ -830,8 +855,10 @@ class DualKeyService : InputMethodService() {
                         PhrasePrediction.candidates(word.reading,false).any { it.text == word.text }) listOf(word) else emptyList()
                 }
                 val groups=choices.map(::units)
+                val term=Personalization.confirmedTerm(candidate.reading,candidate.text,groups)
                 var before=previous?.let { units(it.word).lastOrNull() }
                 if (generation==app.learning.generation && settings.learningEnabled) {
+                    if (term!=null) { app.learning.record(term.reading,term.text,generation); return@launch }
                     for (group in groups) {
                         for (word in group) {
                             app.learning.record(word.reading,word.text,generation)
@@ -1564,6 +1591,8 @@ class DualKeyService : InputMethodService() {
         if (key!="shift") lastShift=0
         hardwareCandidates=false; hardwarePanel.dismiss()
         when (key) {
+            "range_shorter" -> resizeConversion(-1)
+            "range_longer" -> resizeConversion(1)
             "expand_candidates" -> moreCandidates(true)
             "paste" -> pasteClipboard()
             "clipboard_history" -> { app.clipboard.prune(); captureClipboard(); refreshClipboardPreview(); refreshScreenshot(); clipboardHistory(startOnRecent=true) }
@@ -1692,11 +1721,16 @@ class DualKeyService : InputMethodService() {
                 if (composer.isEmpty && englishWord.isEmpty()) { committedTail=null; resetConversion(); refreshCandidates() }
                 else if (variant!=null) { resetVariant(); resetConversion(); syncComposition() }
                 else if (converting) {
-                    hardwareCandidates=conversionSession?.hasAcceptedParts==true
+                    hardwareCandidates=conversionSession?.let { it.hasAcceptedParts || it.selectedPrefix!=null }==true
                     cancelConversionStep()
                 }
                 else if (closePrediction) { resetConversion(); syncComposition() }
                 else { composer.clear(); englishWord=""; currentInputConnection?.setComposingText("",1); currentInputConnection?.finishComposingText(); refreshCandidates() }
+            }
+            converting && event.isShiftPressed && !sensitive && japaneseConversionAllowed &&
+                keyCode in setOf(KeyEvent.KEYCODE_DPAD_LEFT,KeyEvent.KEYCODE_DPAD_RIGHT) -> {
+                hardwareCandidates=true
+                resizeConversion(if (keyCode==KeyEvent.KEYCODE_DPAD_LEFT) -1 else 1)
             }
             keyCode in setOf(KeyEvent.KEYCODE_DPAD_LEFT,KeyEvent.KEYCODE_DPAD_RIGHT,KeyEvent.KEYCODE_DPAD_UP,KeyEvent.KEYCODE_DPAD_DOWN) -> {
                 val vertical=keyCode==KeyEvent.KEYCODE_DPAD_UP || keyCode==KeyEvent.KEYCODE_DPAD_DOWN

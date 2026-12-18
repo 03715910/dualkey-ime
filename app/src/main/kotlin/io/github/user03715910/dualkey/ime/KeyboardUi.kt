@@ -60,6 +60,31 @@ class KeyboardUi(private val context: Context, private val callback: (String) ->
     private val ink = if (dark) Color.rgb(233,241,243) else Color.rgb(23,47,53)
     private val keyColor = if (dark) Color.rgb(48,65,72) else Color.WHITE
     private val functionColor = if (dark) Color.rgb(39,54,61) else Color.rgb(236,242,242)
+    private val rangeRow=LinearLayout(context).apply {
+        gravity=Gravity.CENTER_VERTICAL
+        visibility=View.GONE
+        root.addView(this,root.indexOfChild(toolbar)+1)
+    }
+    private fun rangeButton(label:String, description:String, action:String)=TextView(context).apply {
+        text=label; contentDescription=description; gravity=Gravity.CENTER; textSize=14f; setTextColor(ink)
+        isFocusable=false; background=smallButtonBackground(functionColor)
+        setOnClickListener { feedback(this); callback(action) }
+        rangeRow.addView(this,LinearLayout.LayoutParams(dp(74),dp(40)))
+    }
+    private val rangeShort=rangeButton("範囲 −","変換範囲を短く","range_shorter")
+    private val rangeLabel=TextView(context).apply {
+        gravity=Gravity.CENTER; setSingleLine(true); ellipsize=android.text.TextUtils.TruncateAt.MIDDLE
+        textSize=14f; setTextColor(ink)
+        rangeRow.addView(this,LinearLayout.LayoutParams(0,dp(40),1f))
+    }
+    private val rangeLong=rangeButton("範囲 ＋","変換範囲を長く","range_longer")
+    fun conversionRange(remaining:String?, prefix:String?, canShorten:Boolean=false) {
+        rangeRow.visibility=if(remaining==null) View.GONE else View.VISIBLE
+        if (remaining==null) { rangeLabel.text=""; return }
+        rangeLabel.text=if(prefix==null) "変換範囲：全文" else "〔"+prefix+"〕"+remaining.substring(prefix.length)
+        rangeShort.isEnabled=canShorten; rangeShort.alpha=if (canShorten) 1f else .45f
+        rangeLong.isEnabled=prefix!=null; rangeLong.alpha=if (rangeLong.isEnabled) 1f else .45f
+    }
     private var keyHeight = 40
     private var flickDp = 24
     private var numberHeight = 30

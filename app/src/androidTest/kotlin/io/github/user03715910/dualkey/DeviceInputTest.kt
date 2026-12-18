@@ -707,6 +707,37 @@ class DeviceInputTest {
         letters("KYOUHA"); key(KeyEvent.KEYCODE_SPACE); key(KeyEvent.KEYCODE_ENTER)
         await("general context") { findNode { it.text?.toString()=="いい天気ですね" }!=null }
     }
+    @Test fun explicitConfirmedTechnicalTermLearnsOncePerCommit() {
+        // Synthetic public words only. openEditor rejects physical devices; never clear existing history.
+        val app=instrumentation.targetContext.applicationContext as DualKeyApp
+        val reading="じっきけんしょう"; val term="実機検証"
+        fun uses(r:String,t:String)=app.learning.state.value.entries.firstOrNull { it.reading==r && it.text==t }?.count ?: 0
+        fun choose(privateMode:Boolean=false) {
+            resetPunctuationEditor(options=if(privateMode) EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING else 0)
+            letters("JIKKIKENSHOU")
+            clickLabel(term)
+            await("synthetic technical term committed") { inputText()==term }
+        }
+        runBlocking { app.learning.awaitLoaded() }
+        val original=uses(reading,term)
+        val firstPart=uses("じっき","実機"); val lastPart=uses("けんしょう","検証")
+        try {
+            // Default conversion can supply the spelling with learning disabled.
+            choose()
+            runBlocking { app.settings.set(Prefs.learningEnabled,true); app.settings.state.first { it.learningEnabled } }
+            choose(privateMode=true)
+            choose()
+            await("one whole-term observation") { uses(reading,term)==original+1 }
+            choose()
+            await("two whole-term observations") { uses(reading,term)==original+2 }
+            assertEquals(firstPart,uses("じっき","実機"));assertEquals(lastPart,uses("けんしょう","検証"))
+            resetPunctuationEditor()
+            letters("JIKKIKENSHOU");key(KeyEvent.KEYCODE_SPACE)
+            await("whole spelling offered without another confirmation") { inputText()==term }
+            key(KeyEvent.KEYCODE_ESCAPE)
+            assertEquals(original+2,uses(reading,term))
+        } finally { runBlocking { app.settings.set(Prefs.learningEnabled,false) } }
+    }
     @Test fun arbitraryLongInputIsNotSavedAsOneLearningRecord() {
         val app=instrumentation.targetContext.applicationContext as DualKeyApp
         runBlocking { app.learning.awaitLoaded(); app.settings.set(Prefs.learningEnabled,true); app.settings.state.first { it.learningEnabled } }
@@ -1726,11 +1757,65 @@ class DeviceInputTest {
         SystemClock.sleep(300)
         assertEquals(learningBeforePrivate,defaultContinuationUses())
     }
+    @Test fun committedParticlesRerankKitaWithoutLearningInTheEditor() {
+        val app=instrumentation.targetContext.applicationContext as DualKeyApp
+        assertFalse(app.settings.state.value.learningEnabled)
+        letters("TOMODACHIGA"); key(KeyEvent.KEYCODE_SPACE); key(KeyEvent.KEYCODE_ENTER)
+        await("confirmed subject") { inputText() in listOf("友達が","友だちが") }
+        val subject=inputText()
+        letters("KITA"); key(KeyEvent.KEYCODE_SPACE)
+        await("subject followed by arrival") { inputText()==subject+"来た" }
+        key(KeyEvent.KEYCODE_ENTER)
+    }
+
     @Test fun physicalRomajiAndSpaceEnterConversion() {
         letters("KYOUHA"); await("きょうは") { inputText()=="きょうは" }
         key(KeyEvent.KEYCODE_SPACE); await("今日は") { inputText()=="今日は" }
         key(KeyEvent.KEYCODE_ENTER); assertEquals("今日は",inputText())
     }
+    @Test fun hardwareConvertsParticleOmittedCompoundFromFreshComposition() {
+        val app=instrumentation.targetContext.applicationContext as DualKeyApp
+        runBlocking { app.settings.awaitLoaded(); assertFalse(app.settings.state.value.learningEnabled) }
+        val prefix="前。"; val suffix="。後"
+        resetPunctuationEditor(prefix+suffix)
+        main { editor.setSelection(prefix.length) }
+        letters("SIJIBUNKAITE")
+        await("raw reading between unchanged surrounding text") { inputText()==prefix+"しじぶんかいて"+suffix }
+        key(KeyEvent.KEYCODE_SPACE)
+        await("first conversion without learning") { inputText()==prefix+"指示文書いて"+suffix }
+        key(KeyEvent.KEYCODE_ENTER)
+        assertEquals(prefix+"指示文書いて"+suffix,inputText())
+        main { assertEquals(-1,android.view.inputmethod.BaseInputConnection.getComposingSpanStart(editor.text)) }
+    }
+
+    @Test fun hardwarePartialBoundaryKeepsSuffixAndRemainsUndoable() {
+        ImeControl.request(DisplayMode.HIDDEN)
+        await("IME hidden") { imeHeight()==0 }
+        letters("KYOUHANO")
+        key(KeyEvent.KEYCODE_SPACE)
+        key(KeyEvent.KEYCODE_DPAD_LEFT,KeyEvent.META_SHIFT_ON)
+        await("selected prefix keeps suffix") { inputText()=="今日はの" }
+        key(KeyEvent.KEYCODE_ENTER)
+        main { assertEquals(0,android.view.inputmethod.BaseInputConnection.getComposingSpanStart(editor.text)) }
+        key(KeyEvent.KEYCODE_ESCAPE)
+        await("manual prefix restored") { inputText()=="今日はの" && hardwareNode("物理候補：今日は 〔先頭〕")!=null }
+        key(KeyEvent.KEYCODE_DPAD_RIGHT,KeyEvent.META_SHIFT_ON)
+        key(KeyEvent.KEYCODE_ESCAPE)
+        await("raw restored unchanged") { inputText()=="きょうはの" }
+    }
+
+    @Test fun touchPartialBoundaryKeepsBothSidesAndCommitsOnce() {
+        letters("KYOUHANO")
+        clickLabel("空白")
+        clickLabel("変換範囲を短く")
+        await("target range marked") { findNode { it.text?.toString()=="〔きょうは〕の" }!=null }
+        clickLabel("今日は 〔先頭〕")
+        main { assertEquals(0,android.view.inputmethod.BaseInputConnection.getComposingSpanStart(editor.text)) }
+        clickLabel("の")
+        await("no duplicate commit") { inputText()=="今日はの" }
+        main { assertEquals(-1,android.view.inputmethod.BaseInputConnection.getComposingSpanStart(editor.text)) }
+    }
+
     @Test fun hiddenHardwareLeadingConversionCanUndoTwiceThenCommitOnce() {
         ImeControl.request(DisplayMode.HIDDEN)
         await("IME hidden") { imeHeight()==0 }

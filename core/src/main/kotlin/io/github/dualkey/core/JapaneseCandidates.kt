@@ -22,7 +22,8 @@ object JapaneseCandidates {
         val choices = history.asSequence().filter { it.reading.isNotEmpty() && key.contains(it.reading) }
             .groupBy { it.reading }.mapValues { (_, values) -> values.associateBy { it.text } }
         val converted = if (engine is DictionaryConversionEngine)
-            engine.search(key, prediction, count, choices, now, semantic, includeLeading && !prediction, previousRight)
+            engine.search(key, prediction, count, choices, now, semantic, includeLeading && !prediction,
+                if (previousRight != 0) previousRight else engine.confirmedParticleRight(context))
             else engine.candidates(key, prediction, count)
         val byReason = converted.groupBy { it.evidence?.reason }
         fun group(reason: CandidateReason) = byReason[reason].orEmpty()
@@ -38,7 +39,11 @@ object JapaneseCandidates {
         val counters = expressions.words[key].orEmpty().map {
             Candidate(it, key, evidence = CandidateEvidence(CandidateReason.COUNTER, CandidateSource.EXPRESSION, key))
         }
-        val trusted = mergeCandidates(group(CandidateReason.USER_DICTIONARY) + counters + phrases.filter { it.reading == key })
+        val remembered = Personalization.recallConfirmedTerms(key, history, now) { choice ->
+            (engine as? DictionaryConversionEngine)?.learningUnits(choice.reading,choice.text,semantic).orEmpty()
+        }
+        val trusted = mergeCandidates(group(CandidateReason.USER_DICTIONARY) + counters +
+            phrases.filter { it.reading == key } + remembered)
         val matched = mergeCandidates((group(CandidateReason.DICTIONARY_EXACT) + group(CandidateReason.SEGMENTED))
             .sortedWith(byCost))
         val contextual = context?.let { next(it, continuations, engine, semantic, 64, now) }.orEmpty()
