@@ -9,6 +9,33 @@ class InputTest {
             "CHA" to "ちゃ", "TTA" to "った", "NNNA" to "んな", "gakkou" to "がっこう", "kan'i" to "かんい",
             "shinjuku" to "しんじゅく", "xtsu" to "っ", "ltsu" to "っ", "kya" to "きゃ", "fa" to "ふぁ", "va" to "ゔぁ").forEach { (r,k) -> assertEquals(r,k,Romaji.convert(r,true)) }
     }
+    @Test fun cRowAndAlternativeSpellingsConvertWithoutLeavingLatinLetters() {
+        val groups=listOf(
+            "ca ci cu ce co" to "か し く せ こ", "qa qi qu qe qo" to "くぁ くぃ く くぇ くぉ",
+            "vya vyi vyu vye vyo vu" to "ゔゃ ゔぃ ゔゅ ゔぇ ゔょ ゔ",
+            "kyi gyi syi zyi tyi cyi dyi nyi hyi byi pyi myi ryi jyi" to "きぃ ぎぃ しぃ じぃ ちぃ ちぃ ぢぃ にぃ ひぃ びぃ ぴぃ みぃ りぃ じぃ",
+            "tha thu tho dha dhu dho" to "てゃ てゅ てょ でゃ でゅ でょ",
+            "t'i t'yu t'u d'i d'yu d'u" to "てぃ てゅ とぅ でぃ でゅ どぅ",
+            "fya fyu fyo hwa hwi hwe hwo hwyu" to "ふゃ ふゅ ふょ ふぁ ふぃ ふぇ ふぉ ふゅ",
+            "xn wu lyi xyi lye xye wyi wye" to "ん う ぃ ぃ ぇ ぇ ゐ ゑ",
+            "wha whi whu whe who" to "うぁ うぃ う うぇ うぉ",
+            "swa swi swu swe swo zwa zwi zwu zwe zwo" to "すぁ すぃ すぅ すぇ すぉ ずぁ ずぃ ずぅ ずぇ ずぉ",
+            "chi shi ji tsu fu" to "ち し じ つ ふ",
+            "coco cco qqo matcha" to "ここ っこ っくぉ まっちゃ")
+        groups.forEach { (left,right) ->
+            val keys=left.split(' '); val expected=right.split(' ')
+            assertEquals(keys.size, expected.size)
+            keys.zip(expected).forEach { (raw,kana) ->
+                val composer=Composer()
+                raw.forEach { composer.append(it.toString()) }
+                assertEquals(raw, kana, composer.text)
+                assertEquals(raw, kana, composer.reading)
+            }
+        }
+        assertRomajiSteps("cco",listOf("c","cc","っこ"))
+        assertRomajiSteps("tcha",listOf("t","tc","tch","っちゃ"))
+        val composer=Composer(); composer.append("co"); assertTrue(composer.delete()); assertTrue(composer.isEmpty)
+    }
     @Test fun incompleteAndN() {
         assertEquals("ky",Romaji.convert("KY"))
         assertEquals("n",Romaji.convert("n"))

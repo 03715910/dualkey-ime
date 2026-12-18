@@ -12,17 +12,27 @@ object Romaji {
         putAll(mapOf("ya" to "や", "yu" to "ゆ", "yo" to "よ", "wa" to "わ", "wo" to "を", "wi" to "うぃ", "we" to "うぇ",
             "shi" to "し", "si" to "し", "chi" to "ち", "ti" to "ち", "tsu" to "つ", "tu" to "つ", "fu" to "ふ", "ji" to "じ",
             "ye" to "いぇ", "n'" to "ん", "-" to "ー", "," to "、", "." to "。", "[" to "「", "]" to "」", "/" to "・"))
+        // These are alternate spellings during Japanese composition, not hardware remaps.
+        row(listOf("ca","ci","cu","ce","co"), listOf("か","し","く","せ","こ"))
+        row(listOf("qa","qi","qu","qe","qo"), listOf("くぁ","くぃ","く","くぇ","くぉ"))
+        putAll(mapOf("wu" to "う", "xn" to "ん", "vu" to "ゔ",
+            "wyi" to "ゐ", "wye" to "ゑ", "lyi" to "ぃ", "xyi" to "ぃ", "lye" to "ぇ", "xye" to "ぇ",
+            "whu" to "う", "hwa" to "ふぁ", "hwi" to "ふぃ", "hwe" to "ふぇ", "hwo" to "ふぉ", "hwyu" to "ふゅ",
+            "t'i" to "てぃ", "t'yu" to "てゅ", "t'u" to "とぅ", "d'i" to "でぃ", "d'yu" to "でゅ", "d'u" to "どぅ"))
         mapOf("ky" to "き", "gy" to "ぎ", "sy" to "し", "sh" to "し", "zy" to "じ", "jy" to "じ", "j" to "じ",
-            "ty" to "ち", "ch" to "ち", "cy" to "ち", "dy" to "ぢ", "ny" to "に", "hy" to "ひ", "by" to "び", "py" to "ぴ", "my" to "み", "ry" to "り").forEach { (k,v) ->
-            mapOf("a" to "ゃ", "u" to "ゅ", "o" to "ょ", "e" to "ぇ").forEach { (a,b) -> put(k+a,v+b) }
+            "ty" to "ち", "ch" to "ち", "cy" to "ち", "dy" to "ぢ", "ny" to "に", "hy" to "ひ", "by" to "び",
+            "py" to "ぴ", "my" to "み", "ry" to "り", "vy" to "ゔ", "th" to "て", "dh" to "で").forEach { (k,v) ->
+            mapOf("a" to "ゃ", "i" to "ぃ", "u" to "ゅ", "e" to "ぇ", "o" to "ょ").forEach { (a,b) -> putIfAbsent(k+a,v+b) }
         }
-        mapOf("f" to "ふ", "v" to "ゔ", "ts" to "つ", "th" to "て", "dh" to "で", "tw" to "と", "dw" to "ど", "kw" to "く", "gw" to "ぐ").forEach { (k,v) ->
-            "aiueo".toList().zip("ぁぃぅぇぉ".toList()).forEach { (a,b) -> if (!containsKey(k+a)) put(k+a,v+b) }
+        putAll(mapOf("fya" to "ふゃ", "fyu" to "ふゅ", "fyo" to "ふょ"))
+        mapOf("f" to "ふ", "v" to "ゔ", "ts" to "つ", "tw" to "と", "dw" to "ど", "kw" to "く", "gw" to "ぐ",
+            "sw" to "す", "zw" to "ず", "wh" to "う").forEach { (k,v) ->
+            "aiueo".toList().zip("ぁぃぅぇぉ".toList()).forEach { (a,b) -> putIfAbsent(k+a,v+b) }
         }
         mapOf("a" to "ぁ", "i" to "ぃ", "u" to "ぅ", "e" to "ぇ", "o" to "ぉ", "ya" to "ゃ", "yu" to "ゅ", "yo" to "ょ", "tu" to "っ", "tsu" to "っ", "wa" to "ゎ", "ka" to "ゕ", "ke" to "ゖ").forEach { (k,v) -> put("x$k",v); put("l$k",v) }
     }
     private val prefixes = table.keys.flatMap { k -> (1 until k.length).map { k.take(it) } }.toSet()
-    private const val sokuonInitials = "bcdfghjkmprstvyz"
+    private const val sokuonInitials = "bcdfghjkmpqrstvyz"
 
     private fun syllableAt(text: String, start: Int): String? {
         for (length in minOf(4, text.length - start) downTo 1) {
@@ -54,7 +64,9 @@ object Romaji {
                 i++; continue
             }
             val next = s.getOrNull(i + 1)
-            if (c == next && c in sokuonInitials && syllableAt(s, i + 1) != null) {
+            val doubled = c == next && c in sokuonInitials
+            val tBeforeCh = c == 't' && s.startsWith("ch", i + 1)
+            if ((doubled || tBeforeCh) && syllableAt(s, i + 1) != null) {
                 append('っ'); i++; continue
             }
             if (c == 'n') {

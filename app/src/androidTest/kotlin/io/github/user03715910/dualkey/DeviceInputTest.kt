@@ -1185,6 +1185,16 @@ class DeviceInputTest {
         else assertNull(controlNotification())
         letters("KYOU"); key(KeyEvent.KEYCODE_SPACE); key(KeyEvent.KEYCODE_ENTER); assertEquals("今日",inputText())
     }
+    @Test fun physicalCRowAliasesComposeInJapaneseAndPassThroughInEnglish() {
+        letters("C"); assertEquals("c",inputText())
+        letters("O"); assertEquals("こ",inputText())
+        key(KeyEvent.KEYCODE_DEL); assertEquals("",inputText())
+        letters("CACICUCECO"); assertEquals("かしくせこ",inputText())
+        key(KeyEvent.KEYCODE_ENTER); assertEquals("かしくせこ",inputText())
+        letters("QAVUFYUKYI"); assertEquals("かしくせこくぁゔふゅきぃ",inputText())
+        key(KeyEvent.KEYCODE_ENTER); key(KeyEvent.KEYCODE_EISU)
+        letters("CO"); assertEquals("かしくせこくぁゔふゅきぃco",inputText())
+    }
     @Test fun physicalBackspaceDeletesDisplayedKanaAndUnfinishedRomaji() {
         letters("KA"); assertEquals("か",inputText()); key(KeyEvent.KEYCODE_DEL); assertEquals("",inputText())
         letters("K"); assertEquals("k",inputText()); key(KeyEvent.KEYCODE_DEL); assertEquals("",inputText())
