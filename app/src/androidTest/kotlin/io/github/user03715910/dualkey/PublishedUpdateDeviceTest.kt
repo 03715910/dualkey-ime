@@ -56,7 +56,13 @@ class PublishedUpdateDeviceTest {
             state.first { it.dictionary["でゅある"]?.contains("DualKey検証辞書") == true && !it.autoCheck && !it.notifications }
         }
         val settings = savedSettings()
-        assertEquals("Every configured setting and user dictionary must be covered", 21, settings.length())
+        // Keep and compare extra keys from real older versions, not only this fixture's keys.
+        val seeded=listOf(Prefs.initialEnglish,Prefs.numberRow,Prefs.flickDp,Prefs.keyHeight,Prefs.heightPercent,
+            Prefs.vibration,Prefs.sound,Prefs.hardwarePolicy,Prefs.rememberManual,Prefs.savedManual,Prefs.shortcut,
+            Prefs.ctrlSpace,Prefs.japanesePrediction,Prefs.englishPrediction,Prefs.candidateCount,Prefs.translateToEnglish,
+            Prefs.autoCheck,Prefs.autoDownload,Prefs.wifiOnly,Prefs.notifications,Prefs.dictionary)
+        assertEquals(21,seeded.size)
+        assertTrue("Every seeded key must exist",seeded.all { settings.has(it.name) })
         snapshot.writeText(settings.toString())
     }
 
