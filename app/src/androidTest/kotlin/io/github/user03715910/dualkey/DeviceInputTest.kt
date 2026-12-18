@@ -996,9 +996,12 @@ class DeviceInputTest {
             "captionVisible=true" in diagnostic
         }
     }
+    private fun notificationButton(show: Boolean)=controlNotification()!!.actions.single {
+        it.title.toString()==if (show) "キーボードを表示" else "キーボードを隠す"
+    }.actionIntent
     @Test fun notificationActionTogglesTheSameEditorWithoutLosingItsComposingText() {
         enableControlNotification(); letters("KA")
-        controlNotification()!!.actions.first().actionIntent.send()
+        notificationButton(false).send()
         await("notification hides keyboard") { imeHeight()==0 && ImeControl.state.value.mode==DisplayMode.HIDDEN }
         assertEquals("か",inputText())
         main { assertTrue(editor.hasFocus()); assertTrue(android.view.inputmethod.BaseInputConnection.getComposingSpanStart(editor.text)>=0) }
@@ -1043,15 +1046,46 @@ class DeviceInputTest {
         instrumentation.waitForIdleSync()
         assertEquals("か",inputText()); main { assertTrue(editor.hasFocus()) }
         letters("NA"); assertEquals("かな",inputText())
+
+        // A second actual tap through SystemUI must restore the same editor, not just flip a flag.
+        assertTrue(instrumentation.uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS))
+        await("show notification in shade") {
+            title=instrumentation.uiAutomation.windows.firstNotNullOfOrNull { search(it.root) }
+            title!=null
+        }
+        touch(Rect().also { title!!.getBoundsInScreen(it) })
+        SystemClock.sleep(1500)
+        shell("cmd statusbar collapse")
+        await("keyboard restored after shade closes") { activity.hasWindowFocus() && imeHeight()>300 }
+        assertEquals("かな",inputText()); main { assertTrue(editor.hasFocus()) }
+    }
+    @Test fun explicitShadeActionsSurviveAnInterveningHideAndRestoreSameField() {
+        enableControlNotification(); letters("KA")
+        val hide=notificationButton(false); val show=notificationButton(true)
+        repeat(2) {
+            // Some skins hide the IME when SystemUI takes focus, before dispatching the tap.
+            main { activity.getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(editor.windowToken,0) }
+            await("keyboard temporarily dismissed") { imeHeight()==0 }
+            hide.send()
+            await("original hide is not converted into a show") { ImeControl.state.value.mode==DisplayMode.HIDDEN }
+            assertTrue(instrumentation.uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS))
+            SystemClock.sleep(350); show.send()
+            // Leave SystemUI open longer than the previous 1180 ms retry budget.
+            SystemClock.sleep(1500); shell("cmd statusbar collapse")
+            await("same editor restored, visible height not just requested mode") {
+                activity.hasWindowFocus() && imeHeight()>300 && ImeControl.state.value.keyboardVisible
+            }
+        }
+        assertEquals("か",inputText()); main { assertTrue(editor.hasFocus()) }
     }
     @Test fun deferredNotificationChoiceAppliesToTheNextEditorAndDoesNotOpenAnotherActivity() {
         enableControlNotification()
-        val toggle=controlNotification()!!.actions.first().actionIntent
+        val show=notificationButton(true); val hide=notificationButton(false)
         main { activity.findViewById<View>(R.id.nav_settings).performClick() }
         await("no editor focused") { !ImeControl.state.value.editorActive }
         val app=instrumentation.targetContext.applicationContext as DualKeyApp
         for (expected in listOf(DisplayMode.FULL,DisplayMode.HIDDEN,DisplayMode.FULL)) {
-            toggle.send()
+            (if (expected==DisplayMode.FULL) show else hide).send()
             await("deferred $expected") { app.settings.state.value.pendingNotificationDisplay==expected }
         }
         assertTrue(activity.hasWindowFocus())
@@ -1093,7 +1127,7 @@ class DeviceInputTest {
         await("home editor exists") { var exists=false; main { exists=activity.findViewById<View>(android.R.id.content).findViewWithTag<View>("test_input")!=null }; exists }
         main { editor=activity.findViewById<View>(android.R.id.content).findViewWithTag("test_input"); editor.requestFocus() }
         await("keyboard restored in the next editor") { imeHeight()>300 && ImeControl.state.value.keyboardVisible }
-        await("explicit show action replaced") { controlNotification()?.actions?.firstOrNull()?.title?.toString()=="表示／非表示を切替" }
+        assertNotNull(notificationButton(false))
         show.send()
         SystemClock.sleep(300)
         assertTrue("A delayed show action does not hide the visible keys",imeHeight()>300)
@@ -1129,7 +1163,7 @@ class DeviceInputTest {
         enableControlNotification(); letters("NIHONGO")
         val notification=controlNotification()!!
         assertFalse(notification.extras.getCharSequence(Notification.EXTRA_TEXT).toString().contains(inputText()))
-        val oldAction=notification.actions.first().actionIntent
+        val oldAction=notificationButton(false)
         val app=instrumentation.targetContext.applicationContext as DualKeyApp
         runBlocking { app.settings.set(Prefs.visibilityNotification,false); app.settings.state.first { !it.visibilityNotification } }
         await("control notice removed") { controlNotification()==null }

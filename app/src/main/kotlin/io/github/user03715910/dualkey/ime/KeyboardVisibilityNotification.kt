@@ -17,7 +17,7 @@ import kotlinx.coroutines.*
 object KeyboardVisibilityNotification {
     const val CHANNEL="keyboard_visibility"
     const val ID=30
-    const val TOGGLE="io.github.user03715910.dualkey.TOGGLE_VISIBILITY"
+    const val HIDE="io.github.user03715910.dualkey.HIDE_KEYBOARD"
     const val SHOW="io.github.user03715910.dualkey.SHOW_KEYBOARD"
     fun selected(context: Context)=Settings.Secure.getString(context.contentResolver,Settings.Secure.DEFAULT_INPUT_METHOD)
         ?.substringBefore('/')==context.packageName
@@ -57,33 +57,42 @@ object KeyboardVisibilityNotification {
         // Keep the runtime permission check at the posting site as well as in the UI helper.
         if (Build.VERSION.SDK_INT>=33 && ContextCompat.checkSelfPermission(context,Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED) return
         val state=ImeControl.state.value
-        val showOnly=app.hardwareKeyboardConnected.value && !state.keyboardVisible
         val pending=app.settings.state.value.pendingNotificationDisplay
+        // Bind each tap to its labelled intent when posting. Pulling down the shade may
+        // hide the IME and restart the editor before the receiver runs.
+        // On hardware-keyboard devices the shade can temporarily drop the input
+        // surface. Base the body action on the selected mode, not this transient.
+        val primaryShow = pending?.let { it==DisplayMode.HIDDEN } ?:
+            if (app.hardwareKeyboardConnected.value) state.mode==DisplayMode.HIDDEN else !state.keyboardVisible
+        fun command(show: Boolean) = PendingIntent.getBroadcast(context,ID,
+            Intent(context,KeyboardVisibilityReceiver::class.java).setAction(if (show) SHOW else HIDE),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        fun button(show: Boolean) = NotificationCompat.Action.Builder(R.drawable.ic_dualkey,
+            if (show) "キーボードを表示" else "キーボードを隠す",command(show))
+            .setShowsUserInterface(false).setAuthenticationRequired(true).build()
         val message=when {
             pending==DisplayMode.FULL && !state.editorActive -> "次の入力欄で画面キーボードを表示します"
-            showOnly -> "画面キーボードを非表示中"
             pending==DisplayMode.HIDDEN && !state.editorActive -> "次の入力欄で画面キーボードを隠します"
-            !state.editorActive -> "入力欄がないときは、次の入力欄で反映します"
-            state.keyboardVisible -> "画面キーボードを表示中・タップで隠す"
-            else -> "画面キーボードを非表示中・タップで表示"
+            else -> if (primaryShow) "タップで画面キーボードを表示" else "タップで画面キーボードを隠す"
         }
-        val action=PendingIntent.getBroadcast(context,ID,Intent(context,KeyboardVisibilityReceiver::class.java).setAction(if (showOnly) SHOW else TOGGLE),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val notification=NotificationCompat.Builder(context,CHANNEL).setSmallIcon(R.drawable.ic_dualkey)
             .setContentTitle("DualKey：キーボード表示切替").setContentText(message)
-            .setContentIntent(action).setOngoing(true).setAutoCancel(false).setOnlyAlertOnce(true).setShowWhen(false)
+            .setContentIntent(command(primaryShow)).setOngoing(true).setAutoCancel(false).setOnlyAlertOnce(true).setShowWhen(false)
             .setCategory(NotificationCompat.CATEGORY_SERVICE).setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
-            .addAction(NotificationCompat.Action.Builder(R.drawable.ic_dualkey,if (showOnly) "キーボードを表示" else "表示／非表示を切替",action)
-                .setShowsUserInterface(false).setAuthenticationRequired(true).build()).build()
+            // Stable button order, irrespective of SystemUI's transient visibility.
+            .addAction(button(true)).addAction(button(false)).build()
         runCatching { manager.notify(ID,notification) }
     }
 }
 
 class KeyboardVisibilityReceiver: BroadcastReceiver() {
     override fun onReceive(context: Context,intent: Intent) {
-        val showOnly=intent.action==KeyboardVisibilityNotification.SHOW
-        if ((!showOnly && intent.action!=KeyboardVisibilityNotification.TOGGLE) ||
-            context.getSystemService(KeyguardManager::class.java).isKeyguardLocked) return
+        val target=when(intent.action) {
+            KeyboardVisibilityNotification.SHOW -> DisplayMode.FULL
+            KeyboardVisibilityNotification.HIDE -> DisplayMode.HIDDEN
+            else -> return
+        }
+        if (context.getSystemService(KeyguardManager::class.java).isKeyguardLocked) return
         val result=goAsync()
         val app=context.applicationContext as DualKeyApp
         app.scope.launch {
@@ -91,9 +100,7 @@ class KeyboardVisibilityReceiver: BroadcastReceiver() {
                 withTimeout(5000) {
                     app.settings.awaitLoaded()
                     if (!KeyboardVisibilityNotification.selected(context)) return@withTimeout
-                    val visible=ImeControl.state.value.keyboardVisible
-                    if (showOnly && visible) return@withTimeout
-                    val target=app.settings.queueNotificationDisplay(visible,DisplayMode.FULL.takeIf { showOnly }) ?: return@withTimeout
+                    if (!app.settings.queueNotificationDisplay(target)) return@withTimeout
                     ImeControl.request(target,notification=true)
                     KeyboardVisibilityNotification.refresh(context)
                 }

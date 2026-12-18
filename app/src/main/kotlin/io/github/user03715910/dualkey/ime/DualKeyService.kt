@@ -95,6 +95,8 @@ class DualKeyService : InputMethodService() {
     private var lastShowNotificationCheck: Long?=null
     private var displayEpoch=0L
     private var displayRetry: Job?=null
+    private var notificationAttemptId=-1L
+    private var notificationAttemptSession=-1L
     // A display preference is not a request to open a window. The OS owns that request.
     private var editorRequested=false
     private var ownHidePending=false
@@ -252,6 +254,7 @@ class DualKeyService : InputMethodService() {
         refreshScreenshot()
         window?.window?.decorView?.post {
             updateCaptionVisibility()
+            acknowledgeDisplayedNotification()
             scheduleReconversion()
             if (windowShown && hardwareCandidates) { requestCandidateCursor(); showHardwareCandidates() }
         }
@@ -343,6 +346,7 @@ class DualKeyService : InputMethodService() {
         }
     }
     private fun publishVisibility() {
+        acknowledgeDisplayedNotification()
         val active=hasEditor()
         ImeControl.state.value=ImeControl.UiState(active,active && windowShown && isInputViewShown && visibility.mode!=DisplayMode.HIDDEN,visibility.mode)
     }
@@ -360,9 +364,31 @@ class DualKeyService : InputMethodService() {
             scope.launch { app.settings.clearNotificationDisplay(request.mode) }
             return
         }
-        chooseDisplay(request.mode)
-        ImeControl.requests.compareAndSet(request,null)
-        scope.launch { app.settings.awaitLoaded(); app.settings.clearNotificationDisplay(if (request.notification) request.mode else null) }
+        if (request.notification && (!hasEditor() || currentInputEditorInfo?.packageName=="com.android.systemui" ||
+            getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked)) return
+        if (request.notification) {
+            notificationAttemptId=request.id; notificationAttemptSession=session
+            // A late/repeated explicit Show (or Hide) is idempotent.
+            if (visibility.manual==request.mode) acknowledgeDisplayedNotification()
+            if (ImeControl.requests.value!=request) return
+        }
+        chooseDisplay(request.mode,request.notification)
+        if (request.notification) acknowledgeDisplayedNotification()
+        else ImeControl.requests.compareAndSet(request,null)
+    }
+    private fun acknowledgeDisplayedNotification() {
+        val req=ImeControl.requests.value?.takeIf { it.notification } ?: return
+        if (notificationAttemptId!=req.id || notificationAttemptSession!=session ||
+            !hasEditor() || visibility.mode!=req.mode) return
+        // A call to requestShowSelf is not evidence that Android displayed the view.
+        // Keep a show command across an editor restart while the shade is closing.
+        val applied=when(req.mode) {
+            DisplayMode.FULL -> windowShown && visibleKeyboard()!=null
+            DisplayMode.HIDDEN -> !windowShown || !isInputViewShown
+            else -> false
+        }
+        if (applied && ImeControl.requests.compareAndSet(req,null))
+            scope.launch { app.settings.clearNotificationDisplay(req.mode) }
     }
     override fun onEvaluateFullscreenMode() = false
     override fun onEvaluateInputViewShown(): Boolean {
@@ -444,8 +470,9 @@ class DualKeyService : InputMethodService() {
         if (hasEditor() && initialRequest==null) scope.launch {
             app.settings.awaitLoaded()
             if (hasEditor() && session==startedSession && displayEpoch==startedCommand) {
-                val pending=app.settings.consumeNotificationDisplay()
-                if (pending!=null && hasEditor() && session==startedSession && displayEpoch==startedCommand) chooseDisplay(pending)
+                val pending=app.settings.readNotificationDisplay()
+                if (pending!=null && hasEditor() && session==startedSession && displayEpoch==startedCommand &&
+                    ImeControl.requests.value==null) ImeControl.request(pending,notification=true)
             }
         }
         publishVisibility()
@@ -524,7 +551,11 @@ class DualKeyService : InputMethodService() {
         val remembered = if (settings.rememberManual) runCatching { DisplayMode.valueOf(settings.savedManual ?: "") }.getOrNull() else null
         visibility.connectionChanged(app.hardwareKeyboardConnected.value,remembered)
     }
-    private fun chooseDisplay(mode: DisplayMode) {
+    private fun chooseDisplay(mode: DisplayMode,fromNotification: Boolean=false) {
+        if (!fromNotification) {
+            ImeControl.requests.value?.takeIf { it.notification }?.let { ImeControl.requests.compareAndSet(it,null) }
+            scope.launch { app.settings.clearNotificationDisplay() }
+        }
         displayEpoch++; displayRetry?.cancel()
         hardwareCandidates=false; closeHardwarePanel(true)
         visibility.manual=mode
@@ -541,7 +572,7 @@ class DualKeyService : InputMethodService() {
                     if (!hasEditor() || session!=editorSession || displayEpoch!=epoch || !editorRequested || visibility.mode!=DisplayMode.FULL) break
                     if (ownHidePending) continue
                     if (SystemClock.uptimeMillis()<ownHideSettlesAt) continue
-                    if (isInputViewShown && !ownHidePending) break
+                    if (windowShown && visibleKeyboard()!=null && !ownHidePending) { acknowledgeDisplayedNotification(); break }
                     applyVisibility(true)
                 }
             }
