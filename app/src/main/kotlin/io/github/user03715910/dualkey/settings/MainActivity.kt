@@ -26,6 +26,7 @@ import io.github.dualkey.core.*
 import io.github.user03715910.dualkey.*
 import io.github.user03715910.dualkey.data.*
 import io.github.user03715910.dualkey.translation.TranslationEngine
+import io.github.user03715910.dualkey.ime.CandidateEditor
 import io.github.user03715910.dualkey.ime.KeyboardVisibilityNotification
 import io.github.user03715910.dualkey.update.*
 import kotlinx.coroutines.*
@@ -259,7 +260,7 @@ class MainActivity : AppCompatActivity() {
             homeNotificationHelp=button("表示切替の通知を設定") { selectPage(Page.HARDWARE) }
         }
         section("入力を試す","ここでサイズや打ち心地を確認できます。") {
-            testInput=EditText(this).apply {
+            testInput=CandidateEditor(this).apply {
                 hint="ここをタップして入力"; textSize=18f; setTextColor(ui.ink); setHintTextColor(ui.muted)
                 minLines=2; maxLines=5; minHeight=dp(96)
                 inputType=InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
@@ -409,7 +410,7 @@ class MainActivity : AppCompatActivity() {
             text("対応するAndroidでは、キーボード切替と下向き矢印のバーも隠します。通常表示へ戻すと復帰します。機種・OSによっては端末側の表示設定も必要です。")
         }
         if (Build.VERSION.SDK_INT>=30) section("DeX・外部画面") {
-            text("候補がスマホ側に出る場合は、Androidのユーザー補助で「DualKey 外部画面の変換候補」を有効にしてください。変換時に入力欄の画面と位置を取得し、候補を表示します。入力文の読み取り・保存・送信は行いません。")
+            text("DeXで他のアプリの入力欄に候補を出すには、Androidのユーザー補助で「DualKey 外部画面の変換候補」を有効にしてください。入力している画面を特定できないときは、候補をスマホに出さずに変換を続けます。カーソルが分かればその上、場所が足りなければ下に表示します。入力文は記録・送信しません。")
             button("ユーザー補助の設定を開く") { openIntent(Intent(AndroidSettings.ACTION_ACCESSIBILITY_SETTINGS)) }
         }
         section("通知から切り替え") {

@@ -6,6 +6,8 @@ import android.database.ContentObserver
 import android.net.Uri
 import android.inputmethodservice.InputMethodService
 import android.media.AudioManager
+import android.hardware.display.DisplayManager
+import android.graphics.Rect
 import android.os.*
 import android.text.InputType
 import android.view.*
@@ -49,6 +51,38 @@ class DualKeyService : InputMethodService() {
         }, ::chooseHardwareMode, {
             if (hardwareCandidates && canLoadMoreHardwareCandidates()) moreCandidates()
         })
+    }
+    private var hardwareEditor: CandidateEditor?=null
+    private val localEditorPreDraw=ViewTreeObserver.OnPreDrawListener {
+        if (hardwareCandidates) showHardwareCandidates()
+        true
+    }
+    private val routeDisplays by lazy { getSystemService(DisplayManager::class.java) }
+    private var activeRouteDisplays=emptySet<Int>()
+    private data class RouteScreen(val id:Int,val rotation:Int,val width:Int,val height:Int)
+    private var routeSignature=emptySet<RouteScreen>()
+    @Suppress("DEPRECATION")
+    private fun refreshRouteDisplays(): Boolean {
+        val signature=routeDisplays.displays.filter {
+            it.isValid && it.state!=Display.STATE_OFF && it.state!=Display.STATE_DOZE && it.state!=Display.STATE_DOZE_SUSPEND
+        }.map { d ->
+            val size=android.graphics.Point().also(d::getRealSize)
+            RouteScreen(d.displayId,d.rotation,size.x,size.y)
+        }.toSet()
+        if (routeSignature==signature) return false
+        routeSignature=signature
+        activeRouteDisplays=signature.map { it.id }.toSet()
+        return true
+    }
+    private val routeDisplayListener=object : DisplayManager.DisplayListener {
+        private fun changed() {
+            if (!refreshRouteDisplays()) return
+            hardwarePanel.clearCursor()
+            if (hardwareCandidates) { requestCandidateCursor(); showCandidates() }
+        }
+        override fun onDisplayAdded(displayId:Int)=changed()
+        override fun onDisplayChanged(displayId:Int)=changed()
+        override fun onDisplayRemoved(displayId:Int)=changed()
     }
     private var hardwareCandidates=false
     private var hardwareComposition=false
@@ -159,12 +193,14 @@ class DualKeyService : InputMethodService() {
         writer?.println("fieldId=${currentInputEditorInfo?.fieldId}")
         writer?.println("editor=${hasEditor()}, windowShown=$windowShown, editorRequested=$editorRequested, candidateHost=$candidateHostRequested")
         writer?.println("lifecycle=${lifecycleStates.joinToString(" / ")}, ownHide=$ownHidePending")
+        writer?.println("activeDisplays=${activeRouteDisplays.size}, verifiedRoute=${ExternalCandidateService.active?.routeStatus ?: "bridge-inactive"}")
         writer?.println("attributeToken=${window?.window?.attributes?.token!=null}, decorToken=${window?.window?.decorView?.windowToken!=null}, panel=${hardwarePanel.status}")
         if (Build.VERSION.SDK_INT>=30) writer?.println("captionVisible=${window?.window?.decorView?.rootWindowInsets?.isVisible(WindowInsets.Type.captionBar())}")
     }
 
     override fun onCreate() {
         super.onCreate()
+        refreshRouteDisplays(); routeDisplays.registerDisplayListener(routeDisplayListener,Handler(Looper.getMainLooper()))
         clipboardManager.addPrimaryClipChangedListener(clipboardListener)
         scope.launch { app.symbols.entries.collect { refreshCandidates() } }
         scope.launch { app.expressions.entries.collect { refreshCandidates() } }
@@ -216,7 +252,7 @@ class DualKeyService : InputMethodService() {
         window?.window?.decorView?.post {
             updateCaptionVisibility()
             scheduleReconversion()
-            if (windowShown && hardwareCandidates) showHardwareCandidates()
+            if (windowShown && hardwareCandidates) { requestCandidateCursor(); showHardwareCandidates() }
         }
     }
     override fun onWindowHidden() {
@@ -226,7 +262,8 @@ class DualKeyService : InputMethodService() {
         if (ownHidePending && wasShown) ownHideSettlesAt=maxOf(ownHideSettlesAt,SystemClock.uptimeMillis()+350)
         ownHidePending=false
         lifecycleState("hidden(own=$expected)")
-        windowShown=false; clearClipboardPreview(); cancelReconversion(); candidateHostRequested=false; hardwarePanel.dismiss()
+        windowShown=false; clearClipboardPreview(); cancelReconversion(); candidateHostRequested=false
+        if (!expected || !hasEditor() || hardwareEditor==null) closeHardwarePanel()
         if (!expected || !hasEditor()) {
             hardwareCandidates=false
             candidateHostRetry?.cancel()
@@ -412,14 +449,7 @@ class DualKeyService : InputMethodService() {
         }
         publishVisibility()
         if (hasEditor()) KeyboardVisibilityNotification.restoreShowActionIfMissing(this)
-        if (japaneseConversionAllowed) runCatching {
-            val mode=InputConnection.CURSOR_UPDATE_IMMEDIATE or InputConnection.CURSOR_UPDATE_MONITOR
-            val connection=currentInputConnection
-            if (Build.VERSION.SDK_INT<33 || connection?.requestCursorUpdates(mode,
-                    InputConnection.CURSOR_UPDATE_FILTER_INSERTION_MARKER or InputConnection.CURSOR_UPDATE_FILTER_EDITOR_BOUNDS)!=true) {
-                connection?.requestCursorUpdates(mode)
-            }
-        }
+        requestCandidateCursor()
         Handler(Looper.getMainLooper()).post { if (session==startedSession) applyVisibility(false) }
     }
     override fun onStartInputView(info: EditorInfo, restarting: Boolean) {
@@ -428,6 +458,17 @@ class DualKeyService : InputMethodService() {
         rebuild(); refreshCandidates(); publishVisibility(); captureClipboard(); refreshClipboardPreview(); refreshScreenshot()
         scheduleReconversion()
     }
+    private fun requestCandidateCursor() {
+        if (japaneseConversionAllowed) runCatching {
+            val mode=InputConnection.CURSOR_UPDATE_IMMEDIATE or InputConnection.CURSOR_UPDATE_MONITOR
+            val connection=currentInputConnection
+            if (Build.VERSION.SDK_INT<33 || connection?.requestCursorUpdates(mode,
+                    InputConnection.CURSOR_UPDATE_FILTER_INSERTION_MARKER or InputConnection.CURSOR_UPDATE_FILTER_EDITOR_BOUNDS)!=true) {
+                connection?.requestCursorUpdates(mode)
+            }
+        }
+    }
+
     override fun onFinishInput() {
         lifecycleState("finish")
         clearClipboardPreview()
@@ -451,7 +492,8 @@ class DualKeyService : InputMethodService() {
     override fun onDestroy() {
         stopScreenshot()
         clipboardManager.removePrimaryClipChangedListener(clipboardListener)
-        hardwarePanel.dismiss()
+        routeDisplays.unregisterDisplayListener(routeDisplayListener)
+        closeHardwarePanel()
         translator.close(); scope.cancel(); ImeControl.inputActive=false; inputStarted=false; windowShown=false; publishVisibility()
         super.onDestroy()
     }
@@ -672,7 +714,10 @@ class DualKeyService : InputMethodService() {
         val canExpand=candidateQuery?.let { it.limit<10000 && candidates.size>=it.limit }==true
         ui?.googleComposition(variant?.takeIf { it.googlePowered }?.text)
         val reading=reconversion?.text ?: if (english) englishWord else conversionSession?.remainingReading ?: composer.reading
-        val shown=candidateLists
+        val suppressHostCopy=hardwareCandidates && window?.window?.let { host ->
+            activeRouteDisplays.any { it!=imeDisplayId(host) }
+        }==true
+        val shown=if (suppressHostCopy) CandidateLists() else candidateLists
         val editorSession=session
         val inlineSelection=if (candidateRecords===shown.all) selected else candidateRecords.getOrNull(selected)?.let { choice ->
             shown.all.indexOfFirst { it.text==choice.text && it.leading==choice.leading }
@@ -681,7 +726,7 @@ class DualKeyService : InputMethodService() {
         ui?.conversionRange(range?.remainingReading,range?.selectedPrefix,range?.canShorten==true)
         ui?.candidates(shown,inlineSelection,{ candidate ->
             if (session==editorSession && candidateLists===shown) commitCandidate(candidate)
-        },canExpand,candidateLoading,reading)
+        },!suppressHostCopy && canExpand,!suppressHostCopy && candidateLoading,if (suppressHostCopy) "" else reading)
         showHardwareCandidates()
     }
     private fun canLoadMoreHardwareCandidates() = !candidateLoading &&
@@ -717,6 +762,32 @@ class DualKeyService : InputMethodService() {
             else -> "変換候補"
         }
         val mode=hardwareMode.takeUnless { continuationCandidates || reconversion!=null }
+        val hostId=imeDisplayId(imeWindow)
+        val otherScreen=activeRouteDisplays.any { it!=hostId }
+        val info=currentInputEditorInfo
+        // For our own editor, the active input connection can vouch for its actual app window.
+        // No accessibility permission or arbitrary app token is needed for this case.
+        if (otherScreen && info!=null && CandidateEditor.isTarget(info,packageName)) {
+            val editor=CandidateEditor.focused(info)
+            if (editor==null) { closeHardwarePanel(releaseHost=true); return }
+            watchHardwareEditor(editor)
+            releaseCandidateHost()
+            val top=if (editor.display?.displayId==hostId) visibleKeyboard()?.let { view ->
+                IntArray(2).also(view::getLocationOnScreen)[1]
+            } else null
+            hardwarePanel.show(editor.editorWindow,candidateRecords,selected,title,mode,
+                keyboardTop=top,thinHost=false,canLoadMore=canLoadMoreHardwareCandidates(),localEditor=editor)
+            return
+        }
+        watchHardwareEditor(null)
+        if (otherScreen && (Build.VERSION.SDK_INT<30 || ExternalCandidateService.active==null || info?.packageName==null)) {
+            // The IMF window and CursorAnchorInfo alone do not identify a third-party editor display.
+            // Keep keys/composition operational without echoing candidates on the wrong screen.
+            closeHardwarePanel(releaseHost=true)
+            return
+        }
+        var verifiedHostField:Rect?=null
+        var verifiedHostCaret:Rect?=null
         if (Build.VERSION.SDK_INT>=30) {
             val access=ExternalCandidateService.active
             val editorPackage=currentInputEditorInfo?.packageName
@@ -737,6 +808,10 @@ class DualKeyService : InputMethodService() {
                         closeHardwarePanel(releaseHost=true)
                         return
                     }
+                    is ExternalCandidateService.Destination.OnImeDisplay -> {
+                        verifiedHostField=destination.field
+                        verifiedHostCaret=destination.caret
+                    }
                     ExternalCandidateService.Destination.Ime -> Unit
                 }
             }
@@ -754,7 +829,8 @@ class DualKeyService : InputMethodService() {
         }
         val top=visibleKeyboard()?.let { view -> IntArray(2).also(view::getLocationOnScreen)[1] }
         hardwarePanel.show(imeWindow,candidateRecords,selected,title,mode,top,
-            needsCandidateHost && settings.hideImeCaption,canLoadMoreHardwareCandidates())
+            needsCandidateHost && settings.hideImeCaption,canLoadMoreHardwareCandidates(),
+            verifiedEditor=verifiedHostField,verifiedCaret=verifiedHostCaret)
     }
     private fun retryCandidateHost() {
         if (candidateHostRetry?.isActive==true) return
@@ -767,8 +843,14 @@ class DualKeyService : InputMethodService() {
     }
 
     private fun closeHardwarePanel(releaseHost: Boolean=false) {
-        hardwarePanel.dismiss()
+        watchHardwareEditor(null); hardwarePanel.dismiss()
         if (releaseHost) releaseCandidateHost()
+    }
+    private fun watchHardwareEditor(editor: CandidateEditor?) {
+        if (hardwareEditor===editor) return
+        hardwareEditor?.viewTreeObserver?.takeIf { it.isAlive }?.removeOnPreDrawListener(localEditorPreDraw)
+        hardwareEditor=editor
+        editor?.viewTreeObserver?.takeIf { it.isAlive }?.addOnPreDrawListener(localEditorPreDraw)
     }
 
     private fun releaseCandidateHost() {
@@ -796,7 +878,7 @@ class DualKeyService : InputMethodService() {
         if (!hasEditor()) return
         val imeWindow=window?.window ?: return
         // The Android IME host may not be attached yet when the first anchor arrives.
-        hardwarePanel.cursor(info,imeDisplayId(imeWindow))
+        hardwarePanel.cursor(info,imeWindow)
         showHardwareCandidates()
     }
     private fun moreCandidates(all: Boolean=false) {

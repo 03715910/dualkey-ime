@@ -5,6 +5,10 @@
             android:exported="true" android:resizeableActivity="true" android:supportsPictureInPicture="true"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|uiMode|density"
             android:windowSoftInputMode="adjustResize" />
+        <!-- Separate documents of this same, synthetic test app can coexist on phone/monitor. -->
+        <activity android:name="io.github.user03715910.dualkey.fixtures.DisplayEditorFixture"
+            android:exported="true" android:resizeableActivity="true"
+            android:windowSoftInputMode="stateAlwaysHidden|adjustNothing" />
         <receiver android:name="io.github.user03715910.dualkey.fixtures.LifecycleFixtureActivity$FinishReceiver"
             android:exported="true" />
         <provider android:name="io.github.user03715910.dualkey.fixtures.LifecycleFixtureActivity$TestMediaProvider"

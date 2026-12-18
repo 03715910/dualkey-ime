@@ -6,6 +6,7 @@ import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Point
 import android.graphics.Rect
+import android.graphics.Matrix
 import android.graphics.RectF
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
@@ -20,6 +21,7 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.view.inputmethod.CursorAnchorInfo
 import android.widget.AbsListView
 import android.widget.BaseAdapter
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ListView
@@ -28,6 +30,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.annotation.RequiresApi
 import io.github.dualkey.core.Candidate
+import io.github.dualkey.core.CandidatePlacement
 
 /** A non-focusable candidate window on the active editor's display. */
 internal class HardwareCandidatePanel(
@@ -37,7 +40,8 @@ internal class HardwareCandidatePanel(
 ) {
     private var root: Content?=null
     private data class Anchor(val displayId: Int, val caret: Rect?, val editor: Rect?)
-    private var anchor: Anchor?=null
+    private data class HostAnchor(val geometry: Anchor, val token: IBinder, val rotation: Int)
+    private var anchor: HostAnchor?=null
     private data class Page(val values: List<Candidate>, val selected: Int, val title: String,
         val mode: CandidateMode?, val showTabs: Boolean, val showTitle: Boolean, val dark: Boolean, val canLoadMore: Boolean)
     private var page: Page?=null
@@ -49,23 +53,61 @@ internal class HardwareCandidatePanel(
 
     private fun Context.dp(value: Int)=(value*resources.displayMetrics.density).toInt()
 
-    fun cursor(info: CursorAnchorInfo, displayId: Int) {
-        fun screenRect(bounds: RectF): Rect? {
-            val mapped=RectF(bounds)
-            info.matrix.mapRect(mapped)
-            if (!listOf(mapped.left,mapped.top,mapped.right,mapped.bottom).all(Float::isFinite)) return null
-            return Rect().also {
-                mapped.roundOut(it)
-                // A caret can have zero width.
-                if (it.left==it.right) it.right++
-            }.takeUnless { it.isEmpty }
-        }
-        val editor=if (Build.VERSION.SDK_INT>=33) info.editorBoundsInfo?.editorBounds?.let(::screenRect) else null
-        val caret=if (info.insertionMarkerFlags and CursorAnchorInfo.FLAG_HAS_VISIBLE_REGION!=0) {
-            val x=info.insertionMarkerHorizontal
-            screenRect(RectF(x,info.insertionMarkerTop,x,info.insertionMarkerBottom))
+    private fun projected(bounds: RectF, matrix: Matrix, line: Boolean): Rect? {
+        if (!listOf(bounds.left,bounds.top,bounds.right,bounds.bottom).all(Float::isFinite) ||
+            bounds.left>bounds.right || bounds.top>=bounds.bottom || !line && bounds.isEmpty) return null
+        val mapped=RectF(bounds)
+        matrix.mapRect(mapped)
+        if (!listOf(mapped.left,mapped.top,mapped.right,mapped.bottom).all { it.isFinite() && kotlin.math.abs(it)<1e7f })
+            return null
+        return Rect().also {
+            mapped.roundOut(it)
+            // Exactly horizontal / vertical insertion markers still occupy a pixel after rotation.
+            if (line && it.left==it.right) it.right++
+            if (line && it.top==it.bottom) it.bottom++
+        }.takeUnless { it.isEmpty }
+    }
+
+    fun cursor(info: CursorAnchorInfo, window: Window) {
+        val host=window.decorView
+        val display=host.display
+        val token=host.windowToken
+        if (!host.isAttachedToWindow || display==null || token==null) { clearCursor(); return }
+        val matrix=info.matrix
+        val editor=if (Build.VERSION.SDK_INT>=33)
+            info.editorBoundsInfo?.editorBounds?.let { projected(it,matrix,false) } else null
+        val x=info.insertionMarkerHorizontal
+        val caret=if (info.insertionMarkerFlags and CursorAnchorInfo.FLAG_HAS_VISIBLE_REGION!=0)
+            projected(RectF(x,info.insertionMarkerTop,x,info.insertionMarkerBottom),matrix,true) else null
+        anchor=HostAnchor(Anchor(display.displayId,caret,editor),token,display.rotation)
+    }
+
+    // Called only with our *own*, verified focused in-app field. Never fetch text from another app.
+    private fun ownEditorAnchor(editor: EditText, host: View, displayId: Int): Anchor? {
+        if (!editor.isAttachedToWindow || !editor.hasWindowFocus() || !editor.isFocused || !editor.isShown ||
+            editor.display?.displayId!=displayId || editor.windowToken!=host.windowToken ||
+            editor.rootView!==host.rootView) return null
+        val field=Rect()
+        if (!editor.getGlobalVisibleRect(field) || field.isEmpty) return null
+        // getGlobalVisibleRect is root-relative, not display-relative (notably in freeform windows).
+        val origin=IntArray(2).also(host.rootView::getLocationOnScreen)
+        field.offset(origin[0],origin[1])
+        val offset=editor.selectionEnd
+        val layout=editor.layout
+        val caret=if (layout!=null && offset in 0..editor.length() && offset<=layout.text.length) {
+            val line=layout.getLineForOffset(offset)
+            val x=editor.totalPaddingLeft-editor.scrollX+layout.getPrimaryHorizontal(offset)
+            val y=editor.totalPaddingTop-editor.scrollY
+            val local=RectF(x,(y+layout.getLineTop(line)).toFloat(),x,(y+layout.getLineBottom(line)).toFloat())
+            val transform=Matrix()
+            if (Build.VERSION.SDK_INT>=29) editor.transformMatrixToGlobal(transform)
+            else {
+                val location=IntArray(2).also(editor::getLocationOnScreen)
+                transform.setTranslate(location[0].toFloat(),location[1].toFloat())
+            }
+            projected(local,transform,true)?.takeIf { it.intersect(field) }
         } else null
-        anchor=Anchor(displayId,caret,editor)
+        return Anchor(displayId,caret,field)
     }
 
     fun clearCursor() { anchor=null }
@@ -78,7 +120,8 @@ internal class HardwareCandidatePanel(
     }
 
     fun show(window: Window, values: List<Candidate>, selected: Int, title: String, mode: CandidateMode?,
-        keyboardTop: Int?, thinHost: Boolean, canLoadMore: Boolean,
+        keyboardTop: Int?, thinHost: Boolean, canLoadMore: Boolean, localEditor: EditText?=null,
+        verifiedEditor: Rect?=null, verifiedCaret: Rect?=null,
     ) {
         val host=window.decorView
         val token=host.windowToken
@@ -106,8 +149,22 @@ internal class HardwareCandidatePanel(
         }
         if (!thinHost && !visible.isEmpty && !safe.intersect(visible)) safe.setEmpty()
         if (keyboardTop!=null) safe.bottom=minOf(safe.bottom,keyboardTop)
+        val current=anchor?.takeIf { it.geometry.displayId==displayId && it.token==token && it.rotation==display.rotation }?.geometry
+        val geometry=when {
+            localEditor!=null -> ownEditorAnchor(localEditor,host,displayId) ?: run { dismiss(); return }
+            verifiedEditor!=null -> {
+                // Caller verified this focused field's own display matches the IME. A late cursor
+                // update may refer to an earlier field: do not let it override the verified bounds.
+                val field=Rect(verifiedEditor)
+                if (!field.intersect(safe)) { dismiss(); status="verified editor outside display=$displayId"; return }
+                fun inField(rect: Rect?): Rect? = rect?.let { Rect(it).takeIf { hit -> hit.intersect(field) } }
+                Anchor(displayId,inField(current?.caret) ?: inField(verifiedCaret),field)
+            }
+            else -> current
+        }
         render(context, manager, displayId, token, WindowManager.LayoutParams.TYPE_APPLICATION_PANEL,
-            origin, safe, anchor?.takeIf { it.displayId==displayId }, values, selected, title, mode, canLoadMore)
+            origin, safe, geometry, values, selected, title, mode, canLoadMore, if (localEditor!=null) "editor" else "ime",
+            allowUnanchored=localEditor==null && verifiedEditor==null)
     }
 
     @RequiresApi(30)
@@ -115,10 +172,15 @@ internal class HardwareCandidatePanel(
         selected: Int, title: String, mode: CandidateMode?, canLoadMore: Boolean) {
         val manager = context.getSystemService(WindowManager::class.java) ?: run { dismiss(); return }
         val displayId = editor.display.displayId
+        // Only use the accessibility service's display-bound window manager and its platform-provided
+        // accessibility overlay token. An IME token, global manager or another display is not a substitute.
+        if (!editor.display.isValid || context.display?.displayId!=displayId) {
+            dismiss(); status="unavailable external display"; return
+        }
         if (attachedToken != null || attachedManager !== manager || attachedDisplayId != displayId) dismiss()
         val (origin, safe) = screenFrame(manager, null)
         render(context, manager, displayId, null, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-            origin, safe, Anchor(displayId, editor.caret, editor.field), values, selected, title, mode, canLoadMore)
+            origin, safe, Anchor(displayId, editor.caret, editor.field), values, selected, title, mode, canLoadMore, "external")
     }
 
     @RequiresApi(30)
@@ -134,45 +196,26 @@ internal class HardwareCandidatePanel(
 
     private fun render(context: Context, manager: WindowManager, displayId: Int, token: IBinder?, type: Int,
         origin: Rect, safe: Rect, geometry: Anchor?, values: List<Candidate>, selected: Int,
-        title: String, mode: CandidateMode?, canLoadMore: Boolean) {
+        title: String, mode: CandidateMode?, canLoadMore: Boolean, route: String, allowUnanchored: Boolean=false) {
         fun dp(value: Int)=context.dp(value)
         safe.inset(dp(8),dp(6))
 
-        val width=minOf(dp(288),safe.width())
-        val rowHeight=dp(36)
-        val titleHeight=dp(25)
-        val tabsHeight=dp(36)
-        val padding=dp(4)*2
-        val gap=dp(6)
-        val minHeight=rowHeight+padding
-        fun roomAround(rect: Rect)=Rect.intersects(safe,rect) &&
-            maxOf(rect.top-safe.top,safe.bottom-rect.bottom)>=minHeight+gap
-        val cursor=geometry?.caret?.takeIf(::roomAround)
-        val field=geometry?.editor?.takeIf(::roomAround)
-        // Keep compact fields fully visible. In a tall editor place the panel
-        // beside the line being edited, so it still follows the caret.
-        val compactField=field?.takeIf { it.height() <= rowHeight * 3 }
-        val avoid=compactField ?: cursor ?: field
-        val above=if (avoid!=null) avoid.top-gap-safe.top else 0
-        val below=if (avoid!=null) safe.bottom-avoid.bottom-gap else safe.height()
-        val bodyHeight=values.size.coerceIn(1,7)*rowHeight
-        val preferredHeight=bodyHeight+titleHeight+padding+(if (mode!=null) tabsHeight else 0)
-        val placeBelow=below>=preferredHeight || (above<preferredHeight && below>=above)
-        val available=if (placeBelow) below else above
-        if (safe.isEmpty || width<dp(80) || available<minHeight) {
-            dismiss(); status="no space around editor on display=$displayId"; return
-        }
-        val showTabs=mode!=null && available>=minHeight+tabsHeight
-        val tabsSpace=if (showTabs) tabsHeight else 0
-        val showTitle=available>=minHeight+tabsSpace+titleHeight
-        val height=minOf(available,bodyHeight+padding+tabsSpace+(if (showTitle) titleHeight else 0))
-        val x=(cursor?.left ?: field?.left ?: safe.left).coerceIn(safe.left,safe.right-width)
-        // Without geometry from the editor, keep the fallback away from the bottom input field.
-        val y=if (avoid==null) safe.top else if (placeBelow) avoid.bottom+gap else avoid.top-gap-height
-        val bounds=Rect(x,y,x+width,y+height).apply { offset(-origin.left,-origin.top) }
+        fun Rect.box()=CandidatePlacement.Box(left,top,right,bottom)
+        val plan=CandidatePlacement.place(safe.box(),geometry?.caret?.box(),geometry?.editor?.box(),
+            dp(288),dp(80),dp(36),values.size,2*dp(4),if (mode!=null) dp(36) else 0,dp(25),dp(6),
+            allowUnanchored=allowUnanchored) ?: run {
+                dismiss(); status="no space around editor on display=$displayId"; return
+            }
+        val placement=plan.bounds
+        val width=placement.width; val height=placement.height
+        val bounds=Rect(placement.left,placement.top,placement.right,placement.bottom).apply { offset(-origin.left,-origin.top) }
+        val showTabs=plan.showTabs; val showTitle=plan.showTitle
         val dark=context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK==Configuration.UI_MODE_NIGHT_YES
         val nextPage=Page(values,selected,title,mode,showTabs,showTitle,dark,canLoadMore)
-        if (frame==bounds && page==nextPage) return
+        val positionSource=plan.source.name.lowercase(java.util.Locale.ROOT)
+        val side=plan.side.name.lowercase(java.util.Locale.ROOT)
+        fun describe(panel: View) = "attached=${panel.isAttachedToWindow}, shown=${panel.isShown}, anchor=$positionSource, display=$displayId, bounds=$bounds, route=$route, side=$side"
+        root?.let { if (frame==bounds && page==nextPage) { status=describe(it); return } }
         val params=WindowManager.LayoutParams(width,height,type,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,PixelFormat.TRANSLUCENT).apply {
@@ -191,21 +234,15 @@ internal class HardwareCandidatePanel(
             else if (frame!=bounds) manager.updateViewLayout(panel,params)
             root=panel; frame=bounds; page=nextPage; attachedToken=token
             attachedManager=manager; attachedDisplayId=displayId
-            val positionSource=when {
-                cursor!=null -> "caret"
-                field!=null -> "editor"
-                else -> "fallback"
-            }
-            val route=if (type==WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY) "external" else "ime"
-            status="attached=${panel.isAttachedToWindow}, shown=${panel.isShown}, anchor=$positionSource, display=$displayId, bounds=$bounds, route=$route"
+            status=describe(panel)
         } catch (e: WindowManager.BadTokenException) {
-            dismiss(); status=e.toString()
+            dismiss(); status=e.javaClass.simpleName
         } catch (e: SecurityException) {
-            dismiss(); status=e.toString()
+            dismiss(); status=e.javaClass.simpleName
         } catch (e: IllegalArgumentException) {
-            dismiss(); status=e.toString()
+            dismiss(); status=e.javaClass.simpleName
         } catch (e: WindowManager.InvalidDisplayException) {
-            dismiss(); status=e.toString()
+            dismiss(); status=e.javaClass.simpleName
         }
     }
 
