@@ -1,6 +1,21 @@
 [
   {
     "packageName": "io.github.user03715910.dualkey",
+    "versionCode": 59,
+    "versionName": "0.1.56",
+    "releaseDate": "2026-12-18",
+    "apkUrl": "https://github.com/03715910/dualkey-ime/releases/download/v0.1.56/DualKeyIME-0.1.56.apk",
+    "websiteUrl": "https://03715910.github.io/dualkey-ime/",
+    "sha256": "ecbbd6567d644ac76024212f1809800aed74116d5a27132c5e842e4b370d9562",
+    "sizeBytes": 102397420,
+    "minSdk": 26,
+    "required": false,
+    "releaseNotes": [
+      "日本語入力中に物理キーボードの左Shift＋英字で半角大文字、右Shift＋英字で半角小文字を入力できるようにしました。入力途中のかな・ローマ字は見えている形で残り、Shiftを離せば日本語入力を続けられます。"
+    ]
+  },
+  {
+    "packageName": "io.github.user03715910.dualkey",
     "versionCode": 58,
     "versionName": "0.1.55",
     "releaseDate": "2026-12-18",
