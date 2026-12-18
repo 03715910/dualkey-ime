@@ -1,6 +1,24 @@
 [
   {
     "packageName": "io.github.user03715910.dualkey",
+    "versionCode": 55,
+    "versionName": "0.1.52",
+    "releaseDate": "2026-12-18",
+    "apkUrl": "https://github.com/03715910/dualkey-ime/releases/download/v0.1.52/DualKeyIME-0.1.52.apk",
+    "websiteUrl": "https://03715910.github.io/dualkey-ime/",
+    "sha256": "e45e310228c54a6f52d9ed1e85dfc1e04462402d1aee8c36c14a2915e11c9371",
+    "sizeBytes": 102381036,
+    "minSdk": 26,
+    "required": false,
+    "releaseNotes": [
+      "学習OFFでも、「しじぶんかいて」の「指示文書いて」など、辞書にある複合語を活かした文節変換を改善しました。",
+      "「きた」の「来た・着た・北」など、直前に確定した助詞に合わせて候補を並べます。入力内容は外部に送信しません。",
+      "学習ONでは、対応する短い技術用語・定型句を明示的に繰り返し確定すると、同じ読みの候補に再提示します。任意の文章をまるごと保存する仕組みにはしていません。",
+      "変換中にスマホの「範囲 −／＋」、物理キーボードのShift＋←／→で読みの区切りを調整できます。前後を打ち直す必要はありません。"
+    ]
+  },
+  {
+    "packageName": "io.github.user03715910.dualkey",
     "versionCode": 54,
     "versionName": "0.1.51",
     "releaseDate": "2026-12-18",
