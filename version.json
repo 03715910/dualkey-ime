@@ -1,16 +1,16 @@
 {
   "packageName": "io.github.user03715910.dualkey",
-  "versionCode": 57,
-  "versionName": "0.1.54",
+  "versionCode": 58,
+  "versionName": "0.1.55",
   "releaseDate": "2026-12-18",
-  "apkUrl": "https://github.com/03715910/dualkey-ime/releases/download/v0.1.54/DualKeyIME-0.1.54.apk",
+  "apkUrl": "https://github.com/03715910/dualkey-ime/releases/download/v0.1.55/DualKeyIME-0.1.55.apk",
   "websiteUrl": "https://03715910.github.io/dualkey-ime/",
-  "sha256": "692ca210619f0a93beabdd3d93f7296909a47c233eeeabc0a692267fb0621bd3",
+  "sha256": "e51f74283f849c18db69137c251cd3a680383981e41ed50629038e45c05008d6",
   "sizeBytes": 102397420,
   "minSdk": 26,
   "required": false,
   "releaseNotes": [
-    "物理キーボードの変換候補を、入力している画面のカーソルの上に優先して表示します。余白が足りない場合は下、カーソル位置を取得できない場合は入力欄を基準にします。",
-    "DeXでは、DualKey自身のテスト入力欄はそのウィンドウに直接表示します。他のアプリでは任意のユーザー補助を使って入力先を確認し、画面を特定できないときは誤ってスマホに表示しません。変換・確定のキー操作は続けられます。"
+    "日本語ローマ字入力で co が「cお」になる問題を修正しました。ca/ci/cu/ce/co、q 系、小書きの拗音や外来音を見直しました。英語入力の co はそのままです。",
+    "通知を展開すると「キーボードを表示」「キーボードを隠す」を個別に選べます。通知を開いた際の一時的な表示変化で、選んだ操作が逆転しないようにしました。"
   ]
 }
