@@ -1,6 +1,23 @@
 [
   {
     "packageName": "io.github.user03715910.dualkey",
+    "versionCode": 54,
+    "versionName": "0.1.51",
+    "releaseDate": "2026-12-18",
+    "apkUrl": "https://github.com/03715910/dualkey-ime/releases/download/v0.1.51/DualKeyIME-0.1.51.apk",
+    "websiteUrl": "https://03715910.github.io/dualkey-ime/",
+    "sha256": "510eda8e5eae38e890ee18d76867c0cb71e6c694df384d6ac9b46297a26b2d3f",
+    "sizeBytes": 102381036,
+    "minSdk": 26,
+    "required": false,
+    "releaseNotes": [
+      "Androidの「共有」から「DualKeyの履歴に保存」を選び、確認してテキスト・通常URLを1件ずつ保存できるようにしました。入力欄のない画面でも使用できます。",
+      "通常のコピー履歴で一時的に保存に失敗した場合、成功するまで処理済みにせず、次回取得時に再試行します。",
+      "既存履歴・辞書・設定を保持し、履歴OFF・ロック中・機密テキストの保護は維持します。入力欄がない間の連続コピーを自動で全件回収する機能ではありません。"
+    ]
+  },
+  {
+    "packageName": "io.github.user03715910.dualkey",
     "versionCode": 53,
     "versionName": "0.1.50",
     "releaseDate": "2026-12-03",
